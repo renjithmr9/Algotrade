@@ -218,7 +218,6 @@ def fetch_parallel_news(top_symbols: tuple):
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_market_data(tickers: tuple):
     all_symbols = sorted(list(set(ALL_SECTOR_INDICES + US_INDICES + list(tickers))))
-    # Download in smaller chunks to avoid Yahoo Finance rate limits on Streamlit Cloud
     chunk_size = 45
     frames_dict = {}
     for i in range(0, len(all_symbols), chunk_size):
@@ -410,9 +409,7 @@ st.caption(
     f"Scan Time: {now_ist.strftime('%a, %d %b %Y • %I:%M %p IST')}  |  "
     f"Universe: {len(tickers)} NSE Stocks  |  "
     f"Intraday: {trade_dt.strftime('%a, %d %b')}  |  "
-    f"1-Day Swing: {trade_dt.strftime('%a, %d %b')} → {next_trade_dt.strftime('%a, %d %b')}
-
-"
+    f"1-Day Swing: {trade_dt.strftime('%a, %d %b')} → {next_trade_dt.strftime('%a, %d %b')}\n\n"
     f"{status_note}"
 )
 
@@ -696,28 +693,16 @@ if not results_df.empty:
     t1, t2 = st.columns(2)
     with t1:
         st.success(
-            f"**⚡ Intraday Window ({sel_row['Symbol']})**
-
-"
-            f"• **Buy:** {sel_row['Intraday Buy (IST)']} IST
-
-"
-            f"• **Sell:** {sel_row['Intraday Sell (IST)']} IST
-
-"
+            f"**⚡ Intraday Window ({sel_row['Symbol']})**\n\n"
+            f"• **Buy:** {sel_row['Intraday Buy (IST)']} IST\n\n"
+            f"• **Sell:** {sel_row['Intraday Sell (IST)']} IST\n\n"
             f"• **ATR Target:** ₹{sel_row['Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['Stop-Loss (₹)']}"
         )
     with t2:
         st.info(
-            f"**🌙 1-Day Swing Window ({sel_row['Symbol']})**
-
-"
-            f"• **Buy:** {sel_row['1-Day Swing Buy (IST)']} IST
-
-"
-            f"• **Sell:** {sel_row['1-Day Swing Sell (IST)']} IST
-
-"
+            f"**🌙 1-Day Swing Window ({sel_row['Symbol']})**\n\n"
+            f"• **Buy:** {sel_row['1-Day Swing Buy (IST)']} IST\n\n"
+            f"• **Sell:** {sel_row['1-Day Swing Sell (IST)']} IST\n\n"
             f"• **ATR Target:** ₹{sel_row['Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['Stop-Loss (₹)']}"
         )
 
