@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -16,7 +17,6 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 CUSTOM_WATCHLIST = [
     "FLUOROCHEM.NS",
-    "PHYSICSWALLAH.NS",
     "CHENNPETRO.NS",
     "WOCKPHARMA.NS",
     "POONAWALLA.NS",
@@ -35,6 +35,7 @@ CUSTOM_WATCHLIST = [
     "SUNPHARMA.NS",
     "LT.NS",
     "ADANIENT.NS",
+    "ZOMATO.NS",
 ]
 
 NIFTY_50 = [
@@ -164,16 +165,12 @@ def get_next_trading_day(dt: datetime) -> datetime:
 
 
 def get_active_trading_dates(now_ist: datetime):
-    """Determines active dates for Intraday and 1-Day Swing based on current IST time."""
     is_weekend = now_ist.weekday() >= 5
     current_minutes = now_ist.hour * 60 + now_ist.minute
-
-    # Active trade date: today if weekday and before 2:00 PM IST, else next trading day
     if not is_weekend and current_minutes < (14 * 60):
         trade_date = now_ist
     else:
         trade_date = get_next_trading_day(now_ist)
-
     next_trade_date = get_next_trading_day(trade_date)
     return trade_date, next_trade_date
 
@@ -207,36 +204,57 @@ def fetch_single_news(sym: str):
     return sym, headlines, catalyst_hits
 
 
-@st.cache_data(ttl=900)
+@st.cache_data(ttl=900, show_spinner=False)
 def fetch_parallel_news(top_symbols: tuple):
-    """Fetches Google News RSS headlines concurrently across top technical candidates."""
     news_map = {}
     hits_map = {}
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    with ThreadPoolExecutor(max_workers=8) as executor:
         for sym, headlines, hits in executor.map(fetch_single_news, top_symbols):
             news_map[sym] = headlines
             hits_map[sym] = hits
     return news_map, hits_map
 
 
-@st.cache_data(ttl=600)
-def fetch_market_data(tickers: list):
-    all_symbols = list(set(ALL_SECTOR_INDICES + US_INDICES + tickers))
-    data = yf.download(
-        all_symbols, period="1y", group_by="ticker", progress=False, threads=True
-    )
-    return data
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_market_data(tickers: tuple):
+    all_symbols = sorted(list(set(ALL_SECTOR_INDICES + US_INDICES + list(tickers))))
+    # Download in smaller chunks to avoid Yahoo Finance rate limits on Streamlit Cloud
+    chunk_size = 45
+    frames_dict = {}
+    for i in range(0, len(all_symbols), chunk_size):
+        chunk = all_symbols[i : i + chunk_size]
+        try:
+            data = yf.download(
+                chunk, period="1y", group_by="ticker", progress=False, threads=True
+            )
+            if data is not None and not data.empty:
+                if isinstance(data.columns, pd.MultiIndex):
+                    lvl0 = set(data.columns.get_level_values(0))
+                    for sym in chunk:
+                        if sym in lvl0:
+                            frames_dict[sym] = data[sym].copy()
+                elif len(chunk) == 1:
+                    frames_dict[chunk[0]] = data.copy()
+        except Exception:
+            pass
+        if i + chunk_size < len(all_symbols):
+            time.sleep(0.4)
+    return frames_dict
 
 
 def get_completed_df(df: pd.DataFrame, now_ist: datetime) -> pd.DataFrame:
-    """Drops today's incomplete bar during live market hours so pre-market signals stay accurate."""
-    df = df.dropna()
+    if df is None or df.empty:
+        return pd.DataFrame()
+    df = df.dropna(subset=["Close"]).copy()
     if df.empty:
         return df
     if is_market_hours(now_ist):
-        last_bar_date = pd.to_datetime(df.index[-1]).date()
-        if last_bar_date == now_ist.date() and len(df) > 25:
-            return df.iloc[:-1]
+        try:
+            last_bar_date = pd.to_datetime(df.index[-1]).date()
+            if last_bar_date == now_ist.date() and len(df) > 25:
+                return df.iloc[:-1]
+        except Exception:
+            pass
     return df
 
 
@@ -246,7 +264,8 @@ def compute_rsi(series: pd.Series, period: int = 14) -> float:
     loss = (-delta.clip(upper=0)).rolling(period).mean()
     rs = gain / loss.replace(0, np.nan)
     rsi = 100 - (100 / (1 + rs))
-    return float(rsi.iloc[-1]) if not pd.isna(rsi.iloc[-1]) else 50.0
+    val = rsi.iloc[-1]
+    return float(val) if not pd.isna(val) else 50.0
 
 
 def compute_atr(df: pd.DataFrame, period: int = 14) -> float:
@@ -260,9 +279,9 @@ def compute_atr(df: pd.DataFrame, period: int = 14) -> float:
     return float(atr) if not pd.isna(atr) else float(df["Close"].iloc[-1]) * 0.02
 
 
-def get_index_stats(raw_data, symbol: str, now_ist: datetime):
+def get_index_stats(frames_dict: dict, symbol: str, now_ist: datetime):
     try:
-        df = get_completed_df(raw_data[symbol], now_ist)
+        df = get_completed_df(frames_dict.get(symbol), now_ist)
         if len(df) < 20:
             return False, 0.0
         c_last = float(df["Close"].iloc[-1])
@@ -282,29 +301,20 @@ def suggest_trade_schedules(
     trade_dt: datetime,
     next_trade_dt: datetime,
 ):
-    """
-    Calibrated NSE IST timing windows:
-    - Morning bounces & news spikes peak in the first 60-90 mins (10:15-11:15 AM) before midday profit-booking.
-    - Trend-continuation trades exit safely by 2:15-3:05 PM (well ahead of Zerodha's 3:25 PM MIS auto-square-off).
-    - 1-Day Swing enters on morning confirmation (9:20-10:00 AM) and exits into next-morning gap liquidity (9:20-10:30 AM).
-    """
     d1 = trade_dt.strftime("%a, %d %b")
     d2 = next_trade_dt.strftime("%a, %d %b")
 
     if is_oversold or has_news:
-        # Early morning rebound / catalyst spike -> capture opening wave before midday fade
         id_buy = f"{d1} | 9:15–9:35 AM"
         id_sell = f"{d1} | 10:15–11:15 AM"
         sw_buy = f"{d1} | 9:20–9:50 AM"
         sw_sell = f"{d2} | 9:20–10:20 AM"
     elif close_pos >= 0.78 and vol_ratio >= 1.2:
-        # Strong closing momentum -> enter on VWAP pullback, hold for afternoon trend
         id_buy = f"{d1} | 9:30–10:15 AM"
         id_sell = f"{d1} | 2:15–3:05 PM"
         sw_buy = f"{d1} | 9:35–10:15 AM"
         sw_sell = f"{d2} | 9:30–10:45 AM"
     else:
-        # Steady beta / support setup
         id_buy = f"{d1} | 9:45–10:30 AM"
         id_sell = f"{d1} | 2:15–3:00 PM"
         sw_buy = f"{d1} | 2:45–3:15 PM"
@@ -325,7 +335,7 @@ universe_choice = st.sidebar.selectbox(
         "My Custom Watchlist (20 Stocks)",
     ],
     index=0,
-    help="Choose how many NSE stocks to scan. Two-stage filtering scans 100+ stocks in ~5 seconds.",
+    help="Choose how many NSE stocks to scan. Chunked batching prevents cloud rate limits.",
 )
 
 if universe_choice == "Nifty 50 Only (50 Stocks)":
@@ -340,57 +350,48 @@ else:
 custom_extra = st.sidebar.text_input(
     "Add Extra Tickers (optional, comma-separated)",
     value="",
-    placeholder="e.g. ZOMATO.NS, SUZLON.NS",
+    placeholder="e.g. SUZLON.NS, HAL.NS",
 )
 extra_list = [t.strip().upper() for t in custom_extra.split(",") if t.strip()]
 tickers = sorted(list(set(base_list + extra_list)))
 
 st.sidebar.subheader("Parameter Weights (Tap ? for Info)")
 w_rebound = st.sidebar.slider(
-    "1. Technical Rebound",
-    0, 50, 25,
+    "1. Technical Rebound", 0, 50, 25,
     help="Checks if a stock dropped recently into oversold territory (low RSI) and is due for a bounce back up.",
 )
 w_close_str = st.sidebar.slider(
-    "2. Closing Strength (Near High)",
-    0, 50, 15,
+    "2. Closing Strength (Near High)", 0, 50, 15,
     help="Checks if the stock closed near the top of its daily price range, showing buyers stayed in control until 3:30 PM.",
 )
 w_sector = st.sidebar.slider(
-    "3. Sector Index Tailwind",
-    0, 50, 15,
+    "3. Sector Index Tailwind", 0, 50, 15,
     help="Checks if the stock's specific industry index (like Nifty Bank, IT, or Pharma) is trending upward.",
 )
 w_news = st.sidebar.slider(
-    "4. News / Deal Catalyst",
-    0, 50, 20,
+    "4. News / Deal Catalyst", 0, 50, 20,
     help="Scans recent headlines for major company events like mergers, acquisitions, or big order wins.",
 )
 w_index = st.sidebar.slider(
-    "5. Nifty 50 Index Tailwind",
-    0, 50, 5,
+    "5. Nifty 50 Index Tailwind", 0, 50, 5,
     help="Checks if the overall Indian market (Nifty 50) is trending upward to help lift stocks.",
 )
 w_us = st.sidebar.slider(
-    "6. Overnight US / Global Cues",
-    0, 50, 5,
+    "6. Overnight US / Global Cues", 0, 50, 5,
     help="Checks if US markets (S&P 500 & Nasdaq) closed green overnight, which often sparks morning gap-ups in India.",
 )
 w_vol = st.sidebar.slider(
-    "7. Volume Spike",
-    0, 50, 10,
+    "7. Volume Spike", 0, 50, 10,
     help="Checks if a stock traded much more heavily than its 20-day average, signaling strong buyer interest.",
 )
 w_val = st.sidebar.slider(
-    "8. Value / 52W Support",
-    0, 50, 5,
+    "8. Value / 52W Support", 0, 50, 5,
     help="Checks if the stock is resting near a major price floor (like its 52-week low) where bargain buyers step in.",
 )
 
 top_n_news = st.sidebar.slider(
-    "News Deep-Scan Top Candidates",
-    10, 35, 25,
-    help="Fetches live Google News RSS headlines concurrently for the top technical setups to keep scans fast.",
+    "News Deep-Scan Top Candidates", 10, 35, 25,
+    help="Fetches live Google News RSS headlines concurrently for the top technical setups.",
 )
 run_btn = st.sidebar.button("🚀 Run Full Universe Scan", type="primary")
 
@@ -418,25 +419,24 @@ st.caption(
 cache_key = f"{universe_choice}_{len(tickers)}_{w_rebound}_{w_close_str}_{w_sector}_{w_news}_{w_index}_{w_us}_{w_vol}_{w_val}"
 
 if run_btn or st.session_state.get("last_key_v4") != cache_key:
-    with st.spinner(f"Stage 1: Batch-scanning {len(tickers)} NSE stocks... Stage 2: Parallel news scan on top {top_n_news}..."):
-        raw_data = fetch_market_data(tickers)
+    with st.spinner(f"Scanning {len(tickers)} NSE stocks & fetching news catalysts..."):
+        frames_dict = fetch_market_data(tuple(tickers))
 
-        nifty_bullish, nifty_change = get_index_stats(raw_data, "^NSEI", now_ist)
-        sp500_bullish, sp500_change = get_index_stats(raw_data, "^GSPC", now_ist)
-        nasdaq_bullish, nasdaq_change = get_index_stats(raw_data, "^IXIC", now_ist)
+        nifty_bullish, nifty_change = get_index_stats(frames_dict, "^NSEI", now_ist)
+        sp500_bullish, sp500_change = get_index_stats(frames_dict, "^GSPC", now_ist)
+        nasdaq_bullish, nasdaq_change = get_index_stats(frames_dict, "^IXIC", now_ist)
         us_bullish = sp500_bullish or nasdaq_bullish
         us_avg_chg = round((sp500_change + nasdaq_change) / 2, 2)
 
         sector_cache = {}
         for _, sec_sym in set(SECTOR_MAP.values()):
-            sector_cache[sec_sym] = get_index_stats(raw_data, sec_sym, now_ist)
+            sector_cache[sec_sym] = get_index_stats(frames_dict, sec_sym, now_ist)
         sector_cache["^NSEI"] = (nifty_bullish, nifty_change)
 
-        # Stage 1: Fast Technical & Macro Scoring across ALL stocks
         prelim_items = []
         for sym in tickers:
             try:
-                df = get_completed_df(raw_data[sym], now_ist)
+                df = get_completed_df(frames_dict.get(sym), now_ist)
                 if len(df) < 25:
                     continue
 
@@ -523,7 +523,6 @@ if run_btn or st.session_state.get("last_key_v4") != cache_key:
             except Exception:
                 continue
 
-        # Sort by technical points and fetch live news concurrently for top candidates
         prelim_items.sort(key=lambda x: x["tech_points"], reverse=True)
         top_syms_tuple = tuple(item["sym"] for item in prelim_items[:top_n_news])
 
@@ -570,7 +569,6 @@ if run_btn or st.session_state.get("last_key_v4") != cache_key:
                 next_trade_dt,
             )
 
-            # ATR-based Target (+1.2x ATR) & Stop-Loss (-0.7x ATR) from reference close
             ref_price = item["last_close"]
             atr = item["atr_14"]
             target_px = round(ref_price + (1.2 * atr), 2)
@@ -597,21 +595,26 @@ if run_btn or st.session_state.get("last_key_v4") != cache_key:
                 }
             )
 
-        results_df = (
-            pd.DataFrame(rows)
-            .sort_values(by="Readiness Score", ascending=False)
-            .reset_index(drop=True)
-        )
-        results_df.insert(0, "Rank", range(1, len(results_df) + 1))
+        if rows:
+            results_df = (
+                pd.DataFrame(rows)
+                .sort_values(by="Readiness Score", ascending=False)
+                .reset_index(drop=True)
+            )
+            results_df.insert(0, "Rank", range(1, len(results_df) + 1))
+        else:
+            results_df = pd.DataFrame()
 
         st.session_state["scan_results_v4"] = results_df
+        st.session_state["frames_dict_v4"] = frames_dict
         st.session_state["news_cache_v4"] = news_cache
         st.session_state["market_cues_v4"] = (nifty_change, us_avg_chg)
         st.session_state["last_key_v4"] = cache_key
 
-results_df = st.session_state["scan_results_v4"]
-news_cache = st.session_state["news_cache_v4"]
-nifty_change, us_avg_chg = st.session_state["market_cues_v4"]
+results_df = st.session_state.get("scan_results_v4", pd.DataFrame())
+frames_dict = st.session_state.get("frames_dict_v4", {})
+news_cache = st.session_state.get("news_cache_v4", {})
+nifty_change, us_avg_chg = st.session_state.get("market_cues_v4", (0.0, 0.0))
 
 # --- TOP KPI METRICS ---
 if not results_df.empty:
@@ -645,10 +648,12 @@ if not results_df.empty:
             horizontal=True,
         )
     with f2:
+        max_len = len(results_df)
+        opts = sorted(list(set([min(15, max_len), min(25, max_len), min(50, max_len), max_len])))
         show_top_k = st.selectbox(
             "Show Top Ranked Stocks:",
-            options=[15, 25, 50, len(results_df)],
-            index=1,
+            options=opts,
+            index=min(1, len(opts) - 1),
         )
 
     base_cols = ["Rank", "Symbol", "Readiness Score"]
@@ -718,12 +723,11 @@ if not results_df.empty:
 
     col_chart, col_news = st.columns([3, 2])
     with col_chart:
-        chart_df = yf.download(selected_sym, period="3mo", progress=False)
-        if isinstance(chart_df.columns, pd.MultiIndex):
-            chart_data = chart_df["Close"][selected_sym]
+        cached_df = frames_dict.get(selected_sym)
+        if cached_df is not None and not cached_df.empty and "Close" in cached_df.columns:
+            st.line_chart(cached_df["Close"].dropna().tail(65), height=280)
         else:
-            chart_data = chart_df["Close"]
-        st.line_chart(chart_data, height=280)
+            st.info("3-month chart unavailable for this symbol.")
 
     with col_news:
         st.markdown(f"**Latest Headlines for {sel_row['Symbol']}**")
@@ -734,4 +738,7 @@ if not results_df.empty:
         else:
             st.info("Headlines fetched for top candidates or no recent RSS items found.")
 else:
-    st.warning("No valid stock data retrieved. Check your internet connection or ticker symbols.")
+    st.error(
+        "⚠️ Yahoo Finance temporarily rate-limited the cloud server IP while downloading 100+ stocks at once. "
+        "Wait 30 seconds and click **Run Full Universe Scan** in the sidebar, or switch Stock Universe to **My Custom Watchlist (20 Stocks)**."
+    )
