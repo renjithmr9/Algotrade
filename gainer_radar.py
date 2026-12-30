@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -7,11 +9,14 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="Pre-Market Top Gainer Radar v2", page_icon="📈", layout="wide"
+    page_title="Pre-Market Top Gainer Radar v4", page_icon="📈", layout="wide"
 )
 
-DEFAULT_WATCHLIST = [
+IST = timezone(timedelta(hours=5, minutes=30))
+
+CUSTOM_WATCHLIST = [
     "FLUOROCHEM.NS",
+    "PHYSICSWALLAH.NS",
     "CHENNPETRO.NS",
     "WOCKPHARMA.NS",
     "POONAWALLA.NS",
@@ -30,7 +35,34 @@ DEFAULT_WATCHLIST = [
     "SUNPHARMA.NS",
     "LT.NS",
     "ADANIENT.NS",
-    "ZOMATO.NS",
+]
+
+NIFTY_50 = [
+    "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
+    "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BAJAJFINSV.NS", "BEL.NS", "BPCL.NS",
+    "BHARTIARTL.NS", "BRITANNIA.NS", "CIPLA.NS", "COALINDIA.NS", "DRREDDY.NS",
+    "EICHERMOT.NS", "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS", "HDFCLIFE.NS",
+    "HEROMOTOCO.NS", "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS", "ITC.NS",
+    "INDUSINDBK.NS", "INFY.NS", "JSWSTEEL.NS", "KOTAKBANK.NS", "LT.NS",
+    "M&M.NS", "MARUTI.NS", "NTPC.NS", "NESTLEIND.NS", "ONGC.NS",
+    "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SHRIRAMFIN.NS", "SBIN.NS",
+    "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS", "TATAMOTORS.NS", "TATASTEEL.NS",
+    "TECHM.NS", "TITAN.NS", "TRENT.NS", "ULTRACEMCO.NS", "WIPRO.NS",
+]
+
+NIFTY_NEXT_50 = [
+    "ABB.NS", "ACC.NS", "ADANIENSOL.NS", "ADANIGREEN.NS", "ADANIPOWER.NS",
+    "AMBUJACEM.NS", "ATGL.NS", "AUROPHARMA.NS", "BAJAJHLDNG.NS", "BANKBARODA.NS",
+    "BERGEPAINT.NS", "BHEL.NS", "BOSCHLTD.NS", "CANBK.NS", "CGPOWER.NS",
+    "CHOLAFIN.NS", "COLPAL.NS", "CONCOR.NS", "DLF.NS", "DABUR.NS",
+    "DIVISLAB.NS", "DMART.NS", "GAIL.NS", "GODREJCP.NS", "HAL.NS",
+    "HAVELLS.NS", "ICICIGI.NS", "ICICIPRULI.NS", "INDHOTEL.NS", "INDIGO.NS",
+    "IOC.NS", "IRCTC.NS", "JINDALSTEL.NS", "JIOFIN.NS", "LICI.NS",
+    "LODHA.NS", "LTIM.NS", "LUPIN.NS", "MARICO.NS", "MOTHERSON.NS",
+    "NAUKRI.NS", "NHPC.NS", "PFC.NS", "PIDILITIND.NS", "PNB.NS",
+    "RECLTD.NS", "SHREECEM.NS", "SIEMENS.NS", "TORNTPHARM.NS", "VBL.NS",
+    "VEDL.NS", "ZYDUSLIFE.NS", "FLUOROCHEM.NS", "WOCKPHARMA.NS", "POONAWALLA.NS",
+    "ABCAPITAL.NS", "SUNTV.NS", "CHENNPETRO.NS",
 ]
 
 SECTOR_MAP = {
@@ -39,33 +71,69 @@ SECTOR_MAP = {
     "SBIN.NS": ("Nifty Bank", "^NSEBANK"),
     "KOTAKBANK.NS": ("Nifty Bank", "^NSEBANK"),
     "AXISBANK.NS": ("Nifty Bank", "^NSEBANK"),
+    "INDUSINDBK.NS": ("Nifty Bank", "^NSEBANK"),
+    "BANKBARODA.NS": ("Nifty Bank", "^NSEBANK"),
+    "PNB.NS": ("Nifty Bank", "^NSEBANK"),
+    "CANBK.NS": ("Nifty Bank", "^NSEBANK"),
     "BAJFINANCE.NS": ("Fin Services", "^NSEBANK"),
+    "BAJAJFINSV.NS": ("Fin Services", "^NSEBANK"),
     "POONAWALLA.NS": ("Fin Services", "^NSEBANK"),
     "ABCAPITAL.NS": ("Fin Services", "^NSEBANK"),
+    "CHOLAFIN.NS": ("Fin Services", "^NSEBANK"),
+    "SHRIRAMFIN.NS": ("Fin Services", "^NSEBANK"),
     "TCS.NS": ("Nifty IT", "^CNXIT"),
     "INFY.NS": ("Nifty IT", "^CNXIT"),
     "WIPRO.NS": ("Nifty IT", "^CNXIT"),
     "HCLTECH.NS": ("Nifty IT", "^CNXIT"),
     "TECHM.NS": ("Nifty IT", "^CNXIT"),
+    "LTIM.NS": ("Nifty IT", "^CNXIT"),
     "SUNPHARMA.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "WOCKPHARMA.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "CIPLA.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "DRREDDY.NS": ("Nifty Pharma", "^CNXPHARMA"),
+    "DIVISLAB.NS": ("Nifty Pharma", "^CNXPHARMA"),
+    "LUPIN.NS": ("Nifty Pharma", "^CNXPHARMA"),
+    "AUROPHARMA.NS": ("Nifty Pharma", "^CNXPHARMA"),
+    "TORNTPHARM.NS": ("Nifty Pharma", "^CNXPHARMA"),
+    "ZYDUSLIFE.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "TATAMOTORS.NS": ("Nifty Auto", "^CNXAUTO"),
     "MARUTI.NS": ("Nifty Auto", "^CNXAUTO"),
     "M&M.NS": ("Nifty Auto", "^CNXAUTO"),
+    "BAJAJ-AUTO.NS": ("Nifty Auto", "^CNXAUTO"),
+    "EICHERMOT.NS": ("Nifty Auto", "^CNXAUTO"),
+    "HEROMOTOCO.NS": ("Nifty Auto", "^CNXAUTO"),
     "RELIANCE.NS": ("Nifty Energy", "^CNXENERGY"),
     "CHENNPETRO.NS": ("Nifty Energy", "^CNXENERGY"),
     "ONGC.NS": ("Nifty Energy", "^CNXENERGY"),
     "NTPC.NS": ("Nifty Energy", "^CNXENERGY"),
+    "BPCL.NS": ("Nifty Energy", "^CNXENERGY"),
+    "IOC.NS": ("Nifty Energy", "^CNXENERGY"),
+    "POWERGRID.NS": ("Nifty Energy", "^CNXENERGY"),
     "TATASTEEL.NS": ("Nifty Metal", "^CNXMETAL"),
     "HINDALCO.NS": ("Nifty Metal", "^CNXMETAL"),
     "JSWSTEEL.NS": ("Nifty Metal", "^CNXMETAL"),
+    "JINDALSTEL.NS": ("Nifty Metal", "^CNXMETAL"),
+    "VEDL.NS": ("Nifty Metal", "^CNXMETAL"),
     "ITC.NS": ("Nifty FMCG", "^CNXFMCG"),
     "HINDUNILVR.NS": ("Nifty FMCG", "^CNXFMCG"),
+    "BRITANNIA.NS": ("Nifty FMCG", "^CNXFMCG"),
+    "NESTLEIND.NS": ("Nifty FMCG", "^CNXFMCG"),
+    "TATACONSUM.NS": ("Nifty FMCG", "^CNXFMCG"),
+    "DABUR.NS": ("Nifty FMCG", "^CNXFMCG"),
+    "MARICO.NS": ("Nifty FMCG", "^CNXFMCG"),
+    "VBL.NS": ("Nifty FMCG", "^CNXFMCG"),
 }
 
-ALL_SECTOR_INDICES = ["^NSEI", "^NSEBANK", "^CNXIT", "^CNXPHARMA", "^CNXAUTO", "^CNXENERGY", "^CNXMETAL", "^CNXFMCG"]
+ALL_SECTOR_INDICES = [
+    "^NSEI",
+    "^NSEBANK",
+    "^CNXIT",
+    "^CNXPHARMA",
+    "^CNXAUTO",
+    "^CNXENERGY",
+    "^CNXMETAL",
+    "^CNXFMCG",
+]
 US_INDICES = ["^GSPC", "^IXIC"]
 
 CATALYST_KEYWORDS = [
@@ -83,19 +151,49 @@ CATALYST_KEYWORDS = [
     "capex",
     "wins",
     "deal",
+    "tax",
+    "relief",
 ]
 
 
-@st.cache_data(ttl=900)
-def fetch_news_catalysts(company_query: str):
-    """Fetches recent India business news headlines via Google News RSS."""
+def get_next_trading_day(dt: datetime) -> datetime:
+    nxt = dt + timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += timedelta(days=1)
+    return nxt
+
+
+def get_active_trading_dates(now_ist: datetime):
+    """Determines active dates for Intraday and 1-Day Swing based on current IST time."""
+    is_weekend = now_ist.weekday() >= 5
+    current_minutes = now_ist.hour * 60 + now_ist.minute
+
+    # Active trade date: today if weekday and before 2:00 PM IST, else next trading day
+    if not is_weekend and current_minutes < (14 * 60):
+        trade_date = now_ist
+    else:
+        trade_date = get_next_trading_day(now_ist)
+
+    next_trade_date = get_next_trading_day(trade_date)
+    return trade_date, next_trade_date
+
+
+def is_market_hours(now_ist: datetime) -> bool:
+    if now_ist.weekday() >= 5:
+        return False
+    mins = now_ist.hour * 60 + now_ist.minute
+    return (9 * 60 + 15) <= mins <= (15 * 60 + 35)
+
+
+def fetch_single_news(sym: str):
+    clean_name = sym.replace(".NS", "")
     headlines = []
     catalyst_hits = 0
     try:
-        query = urllib.parse.quote(f"{company_query} NSE stock")
+        query = urllib.parse.quote(f"{clean_name} NSE stock")
         url = f"https://news.google.com/rss/search?q={query}&hl=en-IN&gl=IN&ceid=IN:en"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=4) as resp:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
         for item in root.findall(".//item")[:5]:
@@ -106,17 +204,40 @@ def fetch_news_catalysts(company_query: str):
                 catalyst_hits += 1
     except Exception:
         pass
-    return headlines, catalyst_hits
+    return sym, headlines, catalyst_hits
+
+
+@st.cache_data(ttl=900)
+def fetch_parallel_news(top_symbols: tuple):
+    """Fetches Google News RSS headlines concurrently across top technical candidates."""
+    news_map = {}
+    hits_map = {}
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        for sym, headlines, hits in executor.map(fetch_single_news, top_symbols):
+            news_map[sym] = headlines
+            hits_map[sym] = hits
+    return news_map, hits_map
 
 
 @st.cache_data(ttl=600)
 def fetch_market_data(tickers: list):
-    """Downloads 1-year daily OHLCV data for indices, US cues, and selected tickers."""
     all_symbols = list(set(ALL_SECTOR_INDICES + US_INDICES + tickers))
     data = yf.download(
         all_symbols, period="1y", group_by="ticker", progress=False, threads=True
     )
     return data
+
+
+def get_completed_df(df: pd.DataFrame, now_ist: datetime) -> pd.DataFrame:
+    """Drops today's incomplete bar during live market hours so pre-market signals stay accurate."""
+    df = df.dropna()
+    if df.empty:
+        return df
+    if is_market_hours(now_ist):
+        last_bar_date = pd.to_datetime(df.index[-1]).date()
+        if last_bar_date == now_ist.date() and len(df) > 25:
+            return df.iloc[:-1]
+    return df
 
 
 def compute_rsi(series: pd.Series, period: int = 14) -> float:
@@ -128,9 +249,20 @@ def compute_rsi(series: pd.Series, period: int = 14) -> float:
     return float(rsi.iloc[-1]) if not pd.isna(rsi.iloc[-1]) else 50.0
 
 
-def get_index_stats(raw_data, symbol: str):
+def compute_atr(df: pd.DataFrame, period: int = 14) -> float:
+    high = df["High"]
+    low = df["Low"]
+    prev_close = df["Close"].shift(1)
+    tr = pd.concat(
+        [high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1
+    ).max(axis=1)
+    atr = tr.rolling(period).mean().iloc[-1]
+    return float(atr) if not pd.isna(atr) else float(df["Close"].iloc[-1]) * 0.02
+
+
+def get_index_stats(raw_data, symbol: str, now_ist: datetime):
     try:
-        df = raw_data[symbol].dropna()
+        df = get_completed_df(raw_data[symbol], now_ist)
         if len(df) < 20:
             return False, 0.0
         c_last = float(df["Close"].iloc[-1])
@@ -142,50 +274,87 @@ def get_index_stats(raw_data, symbol: str):
         return False, 0.0
 
 
-def suggest_trade_timing(has_news: bool, close_pos: float, is_oversold: bool, vol_ratio: float):
-    """Determines probable intraday buy/sell windows (IST) based on setup archetype."""
-    if has_news and close_pos >= 0.70:
-        return (
-            "9:15–9:30 AM (After 5-min ORB)",
-            "10:30–11:30 AM (Morning peak)",
-        )
-    elif close_pos >= 0.80 and vol_ratio >= 1.2:
-        return (
-            "9:20–9:45 AM (Pullback to VWAP)",
-            "2:15–3:10 PM (Trend continuation)",
-        )
-    elif is_oversold:
-        return (
-            "9:45–10:30 AM (After dip stabilizes)",
-            "2:30–3:15 PM (Short-covering wave)",
-        )
+def suggest_trade_schedules(
+    has_news: bool,
+    close_pos: float,
+    is_oversold: bool,
+    vol_ratio: float,
+    trade_dt: datetime,
+    next_trade_dt: datetime,
+):
+    """
+    Calibrated NSE IST timing windows:
+    - Morning bounces & news spikes peak in the first 60-90 mins (10:15-11:15 AM) before midday profit-booking.
+    - Trend-continuation trades exit safely by 2:15-3:05 PM (well ahead of Zerodha's 3:25 PM MIS auto-square-off).
+    - 1-Day Swing enters on morning confirmation (9:20-10:00 AM) and exits into next-morning gap liquidity (9:20-10:30 AM).
+    """
+    d1 = trade_dt.strftime("%a, %d %b")
+    d2 = next_trade_dt.strftime("%a, %d %b")
+
+    if is_oversold or has_news:
+        # Early morning rebound / catalyst spike -> capture opening wave before midday fade
+        id_buy = f"{d1} | 9:15–9:35 AM"
+        id_sell = f"{d1} | 10:15–11:15 AM"
+        sw_buy = f"{d1} | 9:20–9:50 AM"
+        sw_sell = f"{d2} | 9:20–10:20 AM"
+    elif close_pos >= 0.78 and vol_ratio >= 1.2:
+        # Strong closing momentum -> enter on VWAP pullback, hold for afternoon trend
+        id_buy = f"{d1} | 9:30–10:15 AM"
+        id_sell = f"{d1} | 2:15–3:05 PM"
+        sw_buy = f"{d1} | 9:35–10:15 AM"
+        sw_sell = f"{d2} | 9:30–10:45 AM"
     else:
-        return (
-            "10:00–10:45 AM (Post-open confirmation)",
-            "2:45–3:15 PM (Pre-close exit)",
-        )
+        # Steady beta / support setup
+        id_buy = f"{d1} | 9:45–10:30 AM"
+        id_sell = f"{d1} | 2:15–3:00 PM"
+        sw_buy = f"{d1} | 2:45–3:15 PM"
+        sw_sell = f"{d2} | 10:00–11:30 AM"
+
+    return id_buy, id_sell, sw_buy, sw_sell
 
 
 # --- SIDEBAR CONTROLS ---
 st.sidebar.header("⚙️ Scanner Configuration")
-custom_input = st.sidebar.text_area(
-    "NSE Tickers (comma-separated, append .NS)",
-    value=", ".join(DEFAULT_WATCHLIST),
-    height=120,
-    help="Enter NSE stock symbols ending with .NS separated by commas.",
-)
-tickers = [t.strip().upper() for t in custom_input.split(",") if t.strip()]
 
-st.sidebar.subheader("Parameter Weights (with Help)")
+universe_choice = st.sidebar.selectbox(
+    "Stock Universe",
+    options=[
+        "Nifty 100 Combined (100+ Stocks)",
+        "Nifty 50 Only (50 Stocks)",
+        "Nifty Next 50 Only (50+ Stocks)",
+        "My Custom Watchlist (20 Stocks)",
+    ],
+    index=0,
+    help="Choose how many NSE stocks to scan. Two-stage filtering scans 100+ stocks in ~5 seconds.",
+)
+
+if universe_choice == "Nifty 50 Only (50 Stocks)":
+    base_list = NIFTY_50
+elif universe_choice == "Nifty Next 50 Only (50+ Stocks)":
+    base_list = NIFTY_NEXT_50
+elif universe_choice == "Nifty 100 Combined (100+ Stocks)":
+    base_list = sorted(list(set(NIFTY_50 + NIFTY_NEXT_50 + CUSTOM_WATCHLIST)))
+else:
+    base_list = CUSTOM_WATCHLIST
+
+custom_extra = st.sidebar.text_input(
+    "Add Extra Tickers (optional, comma-separated)",
+    value="",
+    placeholder="e.g. ZOMATO.NS, SUZLON.NS",
+)
+extra_list = [t.strip().upper() for t in custom_extra.split(",") if t.strip()]
+tickers = sorted(list(set(base_list + extra_list)))
+
+st.sidebar.subheader("Parameter Weights (Tap ? for Info)")
 w_rebound = st.sidebar.slider(
     "1. Technical Rebound",
-    0, 50, 20,
+    0, 50, 25,
     help="Checks if a stock dropped recently into oversold territory (low RSI) and is due for a bounce back up.",
 )
 w_close_str = st.sidebar.slider(
     "2. Closing Strength (Near High)",
     0, 50, 15,
-    help="Checks if the stock closed near the top of today's price range, showing buyers stayed in control until 3:30 PM.",
+    help="Checks if the stock closed near the top of its daily price range, showing buyers stayed in control until 3:30 PM.",
 )
 w_sector = st.sidebar.slider(
     "3. Sector Index Tailwind",
@@ -199,17 +368,17 @@ w_news = st.sidebar.slider(
 )
 w_index = st.sidebar.slider(
     "5. Nifty 50 Index Tailwind",
-    0, 50, 10,
+    0, 50, 5,
     help="Checks if the overall Indian market (Nifty 50) is trending upward to help lift stocks.",
 )
 w_us = st.sidebar.slider(
     "6. Overnight US / Global Cues",
-    0, 50, 10,
+    0, 50, 5,
     help="Checks if US markets (S&P 500 & Nasdaq) closed green overnight, which often sparks morning gap-ups in India.",
 )
 w_vol = st.sidebar.slider(
     "7. Volume Spike",
-    0, 50, 5,
+    0, 50, 10,
     help="Checks if a stock traded much more heavily than its 20-day average, signaling strong buyer interest.",
 )
 w_val = st.sidebar.slider(
@@ -218,40 +387,56 @@ w_val = st.sidebar.slider(
     help="Checks if the stock is resting near a major price floor (like its 52-week low) where bargain buyers step in.",
 )
 
-scan_news = st.sidebar.checkbox(
-    "Fetch Live News Catalysts (RSS)", value=True
+top_n_news = st.sidebar.slider(
+    "News Deep-Scan Top Candidates",
+    10, 35, 25,
+    help="Fetches live Google News RSS headlines concurrently for the top technical setups to keep scans fast.",
 )
-run_btn = st.sidebar.button("🚀 Run Pre-Market Scan", type="primary")
+run_btn = st.sidebar.button("🚀 Run Full Universe Scan", type="primary")
 
 # --- MAIN HEADER ---
-st.title("📈 Pre-Market Top Gainer Radar (v2)")
+now_ist = datetime.now(IST)
+trade_dt, next_trade_dt = get_active_trading_dates(now_ist)
+live_locked = is_market_hours(now_ist)
+
+st.title("📈 Top Gainer Radar (v4) — Intraday & 1-Day Swing")
+status_note = (
+    "🔒 Live Market Hours: Locked to last completed close so volume & closing strength stay accurate."
+    if live_locked
+    else "✅ Completed Daily Session Data Active."
+)
 st.caption(
-    "Ranks tomorrow's probable NSE movers across 8 technical, sector, global, and news parameters—with probable IST buy/sell windows."
+    f"Scan Time: {now_ist.strftime('%a, %d %b %Y • %I:%M %p IST')}  |  "
+    f"Universe: {len(tickers)} NSE Stocks  |  "
+    f"Intraday: {trade_dt.strftime('%a, %d %b')}  |  "
+    f"1-Day Swing: {trade_dt.strftime('%a, %d %b')} → {next_trade_dt.strftime('%a, %d %b')}
+
+"
+    f"{status_note}"
 )
 
-if run_btn or "scan_results_v2" not in st.session_state:
-    with st.spinner("Analyzing price action, closing strength, sector trends, US cues & news..."):
+cache_key = f"{universe_choice}_{len(tickers)}_{w_rebound}_{w_close_str}_{w_sector}_{w_news}_{w_index}_{w_us}_{w_vol}_{w_val}"
+
+if run_btn or st.session_state.get("last_key_v4") != cache_key:
+    with st.spinner(f"Stage 1: Batch-scanning {len(tickers)} NSE stocks... Stage 2: Parallel news scan on top {top_n_news}..."):
         raw_data = fetch_market_data(tickers)
 
-        # Evaluate Nifty 50 & US Market Cues
-        nifty_bullish, nifty_change = get_index_stats(raw_data, "^NSEI")
-        sp500_bullish, sp500_change = get_index_stats(raw_data, "^GSPC")
-        nasdaq_bullish, nasdaq_change = get_index_stats(raw_data, "^IXIC")
+        nifty_bullish, nifty_change = get_index_stats(raw_data, "^NSEI", now_ist)
+        sp500_bullish, sp500_change = get_index_stats(raw_data, "^GSPC", now_ist)
+        nasdaq_bullish, nasdaq_change = get_index_stats(raw_data, "^IXIC", now_ist)
         us_bullish = sp500_bullish or nasdaq_bullish
         us_avg_chg = round((sp500_change + nasdaq_change) / 2, 2)
 
-        # Precompute sector states
         sector_cache = {}
         for _, sec_sym in set(SECTOR_MAP.values()):
-            sector_cache[sec_sym] = get_index_stats(raw_data, sec_sym)
+            sector_cache[sec_sym] = get_index_stats(raw_data, sec_sym, now_ist)
         sector_cache["^NSEI"] = (nifty_bullish, nifty_change)
 
-        rows = []
-        news_cache = {}
-
+        # Stage 1: Fast Technical & Macro Scoring across ALL stocks
+        prelim_items = []
         for sym in tickers:
             try:
-                df = raw_data[sym].dropna()
+                df = get_completed_df(raw_data[sym], now_ist)
                 if len(df) < 25:
                     continue
 
@@ -266,11 +451,11 @@ if run_btn or "scan_results_v2" not in st.session_state:
                 day_low = float(low.iloc[-1])
                 pct_change = ((last_close - prev_close) / prev_close) * 100
 
-                # Closing Strength: 0.0 (closed at low) to 1.0 (closed at high)
                 day_range = day_high - day_low
                 close_pos = ((last_close - day_low) / day_range) if day_range > 0 else 0.5
 
                 rsi_14 = compute_rsi(close, 14)
+                atr_14 = compute_atr(df, 14)
                 dma_20 = float(close.rolling(20).mean().iloc[-1])
                 low_52w = float(close.min())
 
@@ -281,9 +466,8 @@ if run_btn or "scan_results_v2" not in st.session_state:
                 dist_52w_low = ((last_close - low_52w) / low_52w) * 100
                 dist_dma20 = ((last_close - dma_20) / dma_20) * 100
 
-                # 1. Technical Rebound Score
                 rebound_raw = 0.0
-                if -6.5 <= pct_change <= -0.8:
+                if -7.0 <= pct_change <= -0.8:
                     rebound_raw += 0.6
                 if rsi_14 < 42:
                     rebound_raw += 0.4
@@ -291,30 +475,15 @@ if run_btn or "scan_results_v2" not in st.session_state:
                     rebound_raw += 0.2
                 s_rebound = rebound_raw * w_rebound
 
-                # 2. Closing Strength Score (Close Near High)
                 close_str_raw = max((close_pos - 0.5) * 2.0, 0.0)
                 s_close_str = close_str_raw * w_close_str
 
-                # 3. Sector Index Tailwind Score
                 sec_name, sec_sym = SECTOR_MAP.get(sym, ("Nifty 50", "^NSEI"))
-                sec_bullish, sec_chg = sector_cache.get(sec_sym, (nifty_bullish, nifty_change))
+                sec_bullish, _ = sector_cache.get(sec_sym, (nifty_bullish, nifty_change))
                 s_sector = (1.0 if sec_bullish else 0.35) * w_sector
 
-                # 4. News / Deal Catalyst Score
-                clean_name = sym.replace(".NS", "")
-                if scan_news:
-                    headlines, hits = fetch_news_catalysts(clean_name)
-                    news_cache[sym] = headlines
-                    news_raw = min(hits / 2.0, 1.0)
-                else:
-                    news_cache[sym] = []
-                    news_raw = 0.0
-                s_news = news_raw * w_news
-
-                # 5. Nifty 50 Index Tailwind Score
                 s_index = (1.0 if nifty_bullish else 0.4) * w_index
 
-                # 6. Overnight US Cues Score (extra sensitivity for IT/Pharma/Metals)
                 global_sensitive = sec_sym in ["^CNXIT", "^CNXPHARMA", "^CNXMETAL"]
                 if us_bullish:
                     us_raw = 1.0 if global_sensitive else 0.85
@@ -322,11 +491,9 @@ if run_btn or "scan_results_v2" not in st.session_state:
                     us_raw = 0.25 if global_sensitive else 0.45
                 s_us = us_raw * w_us
 
-                # 7. Volume Spike Score
                 vol_raw = min(max((vol_ratio - 0.8) / 1.2, 0.0), 1.0)
                 s_vol = vol_raw * w_vol
 
-                # 8. Value / Support Proximity Score
                 val_raw = 0.0
                 if dist_52w_low <= 15.0:
                     val_raw += 0.5
@@ -334,70 +501,117 @@ if run_btn or "scan_results_v2" not in st.session_state:
                     val_raw += 0.5
                 s_val = val_raw * w_val
 
-                total_weight = max(
-                    w_rebound + w_close_str + w_sector + w_news + w_index + w_us + w_vol + w_val,
-                    1,
-                )
-                final_score = round(
-                    (
-                        (s_rebound + s_close_str + s_sector + s_news + s_index + s_us + s_vol + s_val)
-                        / total_weight
-                    )
-                    * 100,
-                    1,
-                )
+                tech_points = s_rebound + s_close_str + s_sector + s_index + s_us + s_vol + s_val
 
-                # Primary Signal Tags
-                has_news_signal = s_news >= w_news * 0.5 and w_news > 0
-                is_oversold_signal = s_rebound >= w_rebound * 0.6 and w_rebound > 0
-
-                triggers = []
-                if has_news_signal:
-                    triggers.append("📰 Deal/News")
-                if close_pos >= 0.80:
-                    triggers.append(f"🔥 Closed {int(close_pos*100)}% High")
-                if is_oversold_signal:
-                    triggers.append("🔄 Oversold Bounce")
-                if sec_bullish and sec_sym != "^NSEI":
-                    triggers.append(f"📈 {sec_name} Up")
-                if vol_ratio >= 1.3:
-                    triggers.append(f"📊 {vol_ratio:.1f}x Vol")
-
-                buy_win, sell_win = suggest_trade_timing(
-                    has_news_signal, close_pos, is_oversold_signal, vol_ratio
-                )
-
-                rows.append(
+                prelim_items.append(
                     {
-                        "Symbol": clean_name,
-                        "Ticker": sym,
-                        "Sector": sec_name,
-                        "Readiness Score": final_score,
-                        "Probable Buy Time (IST)": buy_win,
-                        "Probable Sell Time (IST)": sell_win,
-                        "Last Close (₹)": round(last_close, 2),
-                        "Today %": round(pct_change, 2),
-                        "Close Strength %": int(round(close_pos * 100)),
-                        "14D RSI": round(rsi_14, 1),
-                        "Vol Ratio": round(vol_ratio, 2),
-                        "Key Triggers": " | ".join(triggers) if triggers else "Index Beta",
+                        "sym": sym,
+                        "clean_name": sym.replace(".NS", ""),
+                        "sec_name": sec_name,
+                        "sec_sym": sec_sym,
+                        "sec_bullish": sec_bullish,
+                        "last_close": last_close,
+                        "pct_change": pct_change,
+                        "close_pos": close_pos,
+                        "rsi_14": rsi_14,
+                        "atr_14": atr_14,
+                        "vol_ratio": vol_ratio,
+                        "s_rebound": s_rebound,
+                        "tech_points": tech_points,
                     }
                 )
             except Exception:
                 continue
 
-        results_df = pd.DataFrame(rows).sort_values(
-            by="Readiness Score", ascending=False
-        ).reset_index(drop=True)
+        # Sort by technical points and fetch live news concurrently for top candidates
+        prelim_items.sort(key=lambda x: x["tech_points"], reverse=True)
+        top_syms_tuple = tuple(item["sym"] for item in prelim_items[:top_n_news])
+
+        if w_news > 0 and top_syms_tuple:
+            news_cache, hits_map = fetch_parallel_news(top_syms_tuple)
+        else:
+            news_cache, hits_map = {}, {}
+
+        total_weight = max(
+            w_rebound + w_close_str + w_sector + w_news + w_index + w_us + w_vol + w_val,
+            1,
+        )
+
+        rows = []
+        for item in prelim_items:
+            sym = item["sym"]
+            hits = hits_map.get(sym, 0)
+            news_raw = min(hits / 2.0, 1.0)
+            s_news = news_raw * w_news
+
+            final_score = round(((item["tech_points"] + s_news) / total_weight) * 100, 1)
+
+            has_news_signal = s_news >= w_news * 0.5 and w_news > 0
+            is_oversold_signal = item["s_rebound"] >= w_rebound * 0.6 and w_rebound > 0
+
+            triggers = []
+            if has_news_signal:
+                triggers.append("📰 Deal/News")
+            if item["close_pos"] >= 0.80:
+                triggers.append(f"🔥 Closed {int(item['close_pos']*100)}% High")
+            if is_oversold_signal:
+                triggers.append("🔄 Oversold Bounce")
+            if item["sec_bullish"] and item["sec_sym"] != "^NSEI":
+                triggers.append(f"📈 {item['sec_name']} Up")
+            if item["vol_ratio"] >= 1.3:
+                triggers.append(f"📊 {item['vol_ratio']:.1f}x Vol")
+
+            id_buy, id_sell, sw_buy, sw_sell = suggest_trade_schedules(
+                has_news_signal,
+                item["close_pos"],
+                is_oversold_signal,
+                item["vol_ratio"],
+                trade_dt,
+                next_trade_dt,
+            )
+
+            # ATR-based Target (+1.2x ATR) & Stop-Loss (-0.7x ATR) from reference close
+            ref_price = item["last_close"]
+            atr = item["atr_14"]
+            target_px = round(ref_price + (1.2 * atr), 2)
+            sl_px = round(ref_price - (0.7 * atr), 2)
+
+            rows.append(
+                {
+                    "Symbol": item["clean_name"],
+                    "Ticker": sym,
+                    "Sector": item["sec_name"],
+                    "Readiness Score": final_score,
+                    "Intraday Buy (IST)": id_buy,
+                    "Intraday Sell (IST)": id_sell,
+                    "1-Day Swing Buy (IST)": sw_buy,
+                    "1-Day Swing Sell (IST)": sw_sell,
+                    "Target (₹)": target_px,
+                    "Stop-Loss (₹)": sl_px,
+                    "Ref Close (₹)": round(ref_price, 2),
+                    "Prev %": round(item["pct_change"], 2),
+                    "Close Str %": int(round(item["close_pos"] * 100)),
+                    "14D RSI": round(item["rsi_14"], 1),
+                    "Vol Ratio": round(item["vol_ratio"], 2),
+                    "Key Triggers": " | ".join(triggers) if triggers else "Index Beta",
+                }
+            )
+
+        results_df = (
+            pd.DataFrame(rows)
+            .sort_values(by="Readiness Score", ascending=False)
+            .reset_index(drop=True)
+        )
         results_df.insert(0, "Rank", range(1, len(results_df) + 1))
 
-        st.session_state["scan_results_v2"] = results_df
-        st.session_state["news_cache_v2"] = news_cache
-        st.session_state["market_cues_v2"] = (nifty_change, us_avg_chg)
+        st.session_state["scan_results_v4"] = results_df
+        st.session_state["news_cache_v4"] = news_cache
+        st.session_state["market_cues_v4"] = (nifty_change, us_avg_chg)
+        st.session_state["last_key_v4"] = cache_key
 
-results_df = st.session_state["scan_results_v2"]
-news_cache = st.session_state["news_cache_v2"]
-nifty_change, us_avg_chg = st.session_state["market_cues_v2"]
+results_df = st.session_state["scan_results_v4"]
+news_cache = st.session_state["news_cache_v4"]
+nifty_change, us_avg_chg = st.session_state["market_cues_v4"]
 
 # --- TOP KPI METRICS ---
 if not results_df.empty:
@@ -417,50 +631,90 @@ if not results_df.empty:
     c3.metric(
         "#1 Ranked Setup",
         f"{top_pick['Symbol']} ({top_pick['Readiness Score']}/100)",
-        f"Buy: {top_pick['Probable Buy Time (IST)'].split(' (')[0]}",
+        f"Exit Intraday: {top_pick['Intraday Sell (IST)'].split(' | ')[1]}",
     )
 
     st.divider()
 
-    # --- RANKED TABLE ---
-    st.subheader("🏆 Ranked Watchlist & Probable Intraday Timing")
+    # --- VIEW CONTROLS ---
+    f1, f2 = st.columns([2, 1])
+    with f1:
+        trade_mode = st.radio(
+            "Select Schedule View:",
+            options=["Both (Intraday + 1-Day Swing)", "Intraday Only", "1-Day Swing Only"],
+            horizontal=True,
+        )
+    with f2:
+        show_top_k = st.selectbox(
+            "Show Top Ranked Stocks:",
+            options=[15, 25, 50, len(results_df)],
+            index=1,
+        )
+
+    base_cols = ["Rank", "Symbol", "Readiness Score"]
+    price_cols = ["Ref Close (₹)", "Target (₹)", "Stop-Loss (₹)"]
+    metric_cols = ["Prev %", "Close Str %", "14D RSI", "Vol Ratio", "Key Triggers"]
+
+    if trade_mode == "Intraday Only":
+        display_cols = base_cols + ["Intraday Buy (IST)", "Intraday Sell (IST)"] + price_cols + metric_cols
+    elif trade_mode == "1-Day Swing Only":
+        display_cols = base_cols + ["1-Day Swing Buy (IST)", "1-Day Swing Sell (IST)"] + price_cols + metric_cols
+    else:
+        display_cols = (
+            base_cols
+            + ["Intraday Buy (IST)", "Intraday Sell (IST)", "1-Day Swing Buy (IST)", "1-Day Swing Sell (IST)"]
+            + price_cols
+            + metric_cols
+        )
+
+    st.subheader(f"🏆 Top {min(show_top_k, len(results_df))} Ranked NSE Setups")
     st.caption(
-        "Note: Probable Buy/Sell windows reflect typical NSE intraday liquidity patterns for each setup type and are for educational planning, not guaranteed trade signals."
+        "Intraday exits finish before Zerodha's 3:25 PM MIS auto-square-off; morning bounce setups target the 10:15–11:15 AM peak before midday profit-booking."
     )
-    display_cols = [
-        "Rank",
-        "Symbol",
-        "Readiness Score",
-        "Probable Buy Time (IST)",
-        "Probable Sell Time (IST)",
-        "Last Close (₹)",
-        "Today %",
-        "Close Strength %",
-        "14D RSI",
-        "Vol Ratio",
-        "Key Triggers",
-    ]
     st.dataframe(
-        results_df[display_cols],
+        results_df[display_cols].head(show_top_k),
         use_container_width=True,
         hide_index=True,
     )
 
     # --- DRILL-DOWN INSPECTOR ---
     st.divider()
-    st.subheader("🔍 Stock Catalyst, Timing & Price Chart Inspector")
+    st.subheader("🔍 Stock Trade Plan, Levels & Catalyst Inspector")
     selected_sym = st.selectbox(
-        "Select a ranked stock to inspect details:",
+        "Select a ranked stock to inspect full schedule, target/SL & news:",
         options=results_df["Ticker"].tolist(),
         format_func=lambda x: f"#{int(results_df.loc[results_df['Ticker']==x, 'Rank'].values[0])} — {x.replace('.NS', '')}",
     )
 
     sel_row = results_df[results_df["Ticker"] == selected_sym].iloc[0]
-    st.info(
-        f"**Setup Plan for {sel_row['Symbol']} (Rank #{sel_row['Rank']} | Score: {sel_row['Readiness Score']}/100):** "
-        f"Most Probable Entry: **{sel_row['Probable Buy Time (IST)']}**  |  "
-        f"Most Probable Exit: **{sel_row['Probable Sell Time (IST)']}**"
-    )
+
+    t1, t2 = st.columns(2)
+    with t1:
+        st.success(
+            f"**⚡ Intraday Window ({sel_row['Symbol']})**
+
+"
+            f"• **Buy:** {sel_row['Intraday Buy (IST)']} IST
+
+"
+            f"• **Sell:** {sel_row['Intraday Sell (IST)']} IST
+
+"
+            f"• **ATR Target:** ₹{sel_row['Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['Stop-Loss (₹)']}"
+        )
+    with t2:
+        st.info(
+            f"**🌙 1-Day Swing Window ({sel_row['Symbol']})**
+
+"
+            f"• **Buy:** {sel_row['1-Day Swing Buy (IST)']} IST
+
+"
+            f"• **Sell:** {sel_row['1-Day Swing Sell (IST)']} IST
+
+"
+            f"• **ATR Target:** ₹{sel_row['Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['Stop-Loss (₹)']}"
+        )
 
     col_chart, col_news = st.columns([3, 2])
     with col_chart:
@@ -478,6 +732,6 @@ if not results_df.empty:
             for title, date_str in headlines:
                 st.markdown(f"- **{title}** *({date_str})*")
         else:
-            st.info("No recent RSS headlines found or news scanning is disabled.")
+            st.info("Headlines fetched for top candidates or no recent RSS items found.")
 else:
     st.warning("No valid stock data retrieved. Check your internet connection or ticker symbols.")
