@@ -152,11 +152,25 @@ def get_sector_index(symbol: str) -> str:
 def is_trading_day(d: date) -> bool:
     return d.weekday() < 5 and d not in NSE_HOLIDAYS_2026
 
-def is_market_hours(now_ist: datetime) -> bool:
+def get_market_phase(now_ist: datetime) -> str:
+    """Returns explicit NSE cash equity session phase (incl. CAS & POST_CLOSE)."""
     if not is_trading_day(now_ist.date()):
-        return False
+        return "HOLIDAY_WEEKEND"
     mins = now_ist.hour * 60 + now_ist.minute
-    return (9 * 60 + 15) <= mins <= (15 * 60 + 35)
+    if mins < (9 * 60):
+        return "PRE_OPEN_WAIT"
+    if (9 * 60) <= mins < (9 * 60 + 15):
+        return "PRE_OPEN"
+    if (9 * 60 + 15) <= mins < (15 * 60 + 30):
+        return "LIVE_REGULAR"
+    if (15 * 60 + 30) <= mins < (15 * 60 + 40):
+        return "CLOSING_AUCTION_CAS"
+    if (15 * 60 + 40) <= mins < (16 * 60):
+        return "POST_CLOSE"
+    return "CLOSED"
+
+def is_market_hours(now_ist: datetime) -> bool:
+    return get_market_phase(now_ist) == "LIVE_REGULAR"
 
 def is_btst_evening_window(now_ist: datetime) -> bool:
     if not is_trading_day(now_ist.date()):
@@ -211,6 +225,9 @@ def get_execution_windows(now_ist: datetime, trade_dt: datetime, next_trade_dt: 
     elif (14 * 60 + 15) <= curr_mins <= (15 * 60 + 15):
         intra_buy = f"{d1} | Late Session (Avoid New MIS — Use BTST)"
         intra_sell = f"{d1} | 3:15 PM MIS Auto Square-Off"
+    elif (15 * 60 + 15) < curr_mins < (15 * 60 + 40):
+        intra_buy = f"{d1} | Closing Auction / CAS (Do Not Chase MIS)"
+        intra_sell = f"{d2} | Next Open (9:15 AM)"
     else:
         intra_buy = f"{d1} | Market Closed (Next: {d2} 9:15–9:45 AM)"
         intra_sell = f"{d2} | 10:15 AM–2:45 PM"
@@ -225,6 +242,7 @@ def get_execution_windows(now_ist: datetime, trade_dt: datetime, next_trade_dt: 
 # ==============================================================================
 # 4. ZERO-CACHE LIVE DATA INGESTION (ALWAYS FRESH ON OPEN / REFRESH)
 # ==============================================================================
+@st.cache_data(ttl=300, show_spinner=False)
 def fetch_daily_market_data_live(tickers: tuple) -> dict:
     """Fetches fresh daily OHLCV with zero stale cache."""
     all_symbols = sorted(list(set(tickers) | set(BENCHMARK_INDICES)))
@@ -757,7 +775,7 @@ def log_signals_to_csv(df: pd.DataFrame, now_ist: datetime):
 # ==============================================================================
 def main():
     st.set_page_config(
-        page_title="NSE Live Gainer & BTST Radar (v2.2)",
+        page_title="NSE Live Gainer & BTST Radar (v2.3)",
         page_icon="📡",
         layout="wide"
     )
@@ -766,12 +784,27 @@ def main():
     trade_dt, next_trade_dt = get_trade_dates(now_ist)
     windows = get_execution_windows(now_ist, trade_dt, next_trade_dt)
 
-    st.title("📡 NSE Live Gainer & BTST Radar (v2.2)")
+    st.title("📡 NSE Live Gainer & BTST Radar (v2.3)")
+    phase = get_market_phase(now_ist)
+    phase_badges = {
+        "LIVE_REGULAR": "🟢 LIVE REGULAR SESSION (9:15–15:30 IST)",
+        "CLOSING_AUCTION_CAS": "🟡 CLOSING AUCTION / CAS (15:30–15:40 IST)",
+        "POST_CLOSE": "🟠 POST-CLOSE (15:40–16:00 IST)",
+        "PRE_OPEN": "🔵 PRE-OPEN (09:00–09:15 IST)",
+        "PRE_OPEN_WAIT": "⚪ PRE-MARKET",
+        "HOLIDAY_WEEKEND": "🔴 NSE HOLIDAY / WEEKEND",
+        "CLOSED": "🔴 CLOSED",
+    }
     st.caption(
         f"IST Clock: **{now_ist.strftime('%a, %d %b %Y | %I:%M:%S %p')}** | "
-        f"Market Status: **{'🟢 LIVE SESSION' if is_market_hours(now_ist) else '🔴 CLOSED / PRE-MARKET'}** | "
-        f"Mode: **Always-Live Fetch (Zero Stale Cache)**"
+        f"Phase: **{phase_badges.get(phase, phase)}** | "
+        f"Daily Scan Cache: **5m TTL** • Intraday & News: **Live**"
     )
+    if phase in ("CLOSING_AUCTION_CAS", "POST_CLOSE"):
+        st.warning(
+            f"⚠️ **{phase_badges[phase]}**: Normal cash trading has ended. "
+            "New MIS entries are blocked; indicative auction prices and post-close prints may diverge from regular LTP."
+        )
 
     with st.sidebar:
         st.header("⚙️ Scanner Configuration")
