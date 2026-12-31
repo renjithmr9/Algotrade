@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+import math
 import time
 import urllib.parse
 import urllib.request
@@ -10,7 +12,7 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="Pre-Market & BTST Gainer Radar v5", page_icon="📈", layout="wide"
+    page_title="Top Gainer & BTST Radar v7", page_icon="📈", layout="wide"
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -30,25 +32,28 @@ CUSTOM_WATCHLIST = [
     "HDFCBANK.NS",
     "INFY.NS",
     "ICICIBANK.NS",
-    "TATAMOTORS.NS",
+    "TMCV.NS",
+    "TMPV.NS",
     "BAJFINANCE.NS",
     "SUNPHARMA.NS",
     "LT.NS",
-    "ADANIENT.NS",
-    "ZOMATO.NS",
+    "ETERNAL.NS",
+    "BSE.NS",
+    "HINDALCO.NS",
 ]
 
 NIFTY_50 = [
     "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
     "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BAJAJFINSV.NS", "BEL.NS", "BPCL.NS",
     "BHARTIARTL.NS", "BRITANNIA.NS", "CIPLA.NS", "COALINDIA.NS", "DRREDDY.NS",
-    "EICHERMOT.NS", "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS", "HDFCLIFE.NS",
-    "HEROMOTOCO.NS", "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS", "ITC.NS",
-    "INDUSINDBK.NS", "INFY.NS", "JSWSTEEL.NS", "KOTAKBANK.NS", "LT.NS",
-    "M&M.NS", "MARUTI.NS", "NTPC.NS", "NESTLEIND.NS", "ONGC.NS",
-    "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SHRIRAMFIN.NS", "SBIN.NS",
-    "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS", "TATAMOTORS.NS", "TATASTEEL.NS",
-    "TECHM.NS", "TITAN.NS", "TRENT.NS", "ULTRACEMCO.NS", "WIPRO.NS",
+    "EICHERMOT.NS", "ETERNAL.NS", "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS",
+    "HDFCLIFE.NS", "HEROMOTOCO.NS", "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS",
+    "ITC.NS", "INDUSINDBK.NS", "INFY.NS", "JSWSTEEL.NS", "KOTAKBANK.NS",
+    "LT.NS", "M&M.NS", "MARUTI.NS", "NTPC.NS", "NESTLEIND.NS",
+    "ONGC.NS", "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SHRIRAMFIN.NS",
+    "SBIN.NS", "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS", "TMCV.NS",
+    "TMPV.NS", "TATASTEEL.NS", "TECHM.NS", "TITAN.NS", "TRENT.NS",
+    "ULTRACEMCO.NS", "WIPRO.NS",
 ]
 
 NIFTY_NEXT_50 = [
@@ -62,8 +67,15 @@ NIFTY_NEXT_50 = [
     "LODHA.NS", "LTIM.NS", "LUPIN.NS", "MARICO.NS", "MOTHERSON.NS",
     "NAUKRI.NS", "NHPC.NS", "PFC.NS", "PIDILITIND.NS", "PNB.NS",
     "RECLTD.NS", "SHREECEM.NS", "SIEMENS.NS", "TORNTPHARM.NS", "VBL.NS",
-    "VEDL.NS", "ZYDUSLIFE.NS", "FLUOROCHEM.NS", "WOCKPHARMA.NS", "POONAWALLA.NS",
-    "ABCAPITAL.NS", "SUNTV.NS", "CHENNPETRO.NS",
+    "VEDL.NS", "ZYDUSLIFE.NS",
+]
+
+HIGH_BETA_MIDCAPS = [
+    "BSE.NS", "CDSL.NS", "MCX.NS", "ANGELONE.NS", "DIXON.NS",
+    "POLYCAB.NS", "PERSISTENT.NS", "KPITTECH.NS", "COFORGE.NS", "MAZDOCK.NS",
+    "RVNL.NS", "IRFC.NS", "SUZLON.NS", "PAYTM.NS", "POLICYBZR.NS",
+    "SWIGGY.NS", "KAYNES.NS", "FLUOROCHEM.NS", "WOCKPHARMA.NS", "POONAWALLA.NS",
+    "ABCAPITAL.NS", "SUNTV.NS", "CHENNPETRO.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS",
 ]
 
 SECTOR_MAP = {
@@ -76,18 +88,27 @@ SECTOR_MAP = {
     "BANKBARODA.NS": ("Nifty Bank", "^NSEBANK"),
     "PNB.NS": ("Nifty Bank", "^NSEBANK"),
     "CANBK.NS": ("Nifty Bank", "^NSEBANK"),
+    "FEDERALBNK.NS": ("Nifty Bank", "^NSEBANK"),
+    "IDFCFIRSTB.NS": ("Nifty Bank", "^NSEBANK"),
     "BAJFINANCE.NS": ("Fin Services", "^NSEBANK"),
     "BAJAJFINSV.NS": ("Fin Services", "^NSEBANK"),
     "POONAWALLA.NS": ("Fin Services", "^NSEBANK"),
     "ABCAPITAL.NS": ("Fin Services", "^NSEBANK"),
     "CHOLAFIN.NS": ("Fin Services", "^NSEBANK"),
     "SHRIRAMFIN.NS": ("Fin Services", "^NSEBANK"),
+    "BSE.NS": ("Capital Mkts", "^NSEBANK"),
+    "CDSL.NS": ("Capital Mkts", "^NSEBANK"),
+    "MCX.NS": ("Capital Mkts", "^NSEBANK"),
+    "ANGELONE.NS": ("Capital Mkts", "^NSEBANK"),
     "TCS.NS": ("Nifty IT", "^CNXIT"),
     "INFY.NS": ("Nifty IT", "^CNXIT"),
     "WIPRO.NS": ("Nifty IT", "^CNXIT"),
     "HCLTECH.NS": ("Nifty IT", "^CNXIT"),
     "TECHM.NS": ("Nifty IT", "^CNXIT"),
     "LTIM.NS": ("Nifty IT", "^CNXIT"),
+    "PERSISTENT.NS": ("Nifty IT", "^CNXIT"),
+    "KPITTECH.NS": ("Nifty IT", "^CNXIT"),
+    "COFORGE.NS": ("Nifty IT", "^CNXIT"),
     "SUNPHARMA.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "WOCKPHARMA.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "CIPLA.NS": ("Nifty Pharma", "^CNXPHARMA"),
@@ -97,12 +118,14 @@ SECTOR_MAP = {
     "AUROPHARMA.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "TORNTPHARM.NS": ("Nifty Pharma", "^CNXPHARMA"),
     "ZYDUSLIFE.NS": ("Nifty Pharma", "^CNXPHARMA"),
-    "TATAMOTORS.NS": ("Nifty Auto", "^CNXAUTO"),
+    "TMCV.NS": ("Nifty Auto", "^CNXAUTO"),
+    "TMPV.NS": ("Nifty Auto", "^CNXAUTO"),
     "MARUTI.NS": ("Nifty Auto", "^CNXAUTO"),
     "M&M.NS": ("Nifty Auto", "^CNXAUTO"),
     "BAJAJ-AUTO.NS": ("Nifty Auto", "^CNXAUTO"),
     "EICHERMOT.NS": ("Nifty Auto", "^CNXAUTO"),
     "HEROMOTOCO.NS": ("Nifty Auto", "^CNXAUTO"),
+    "MOTHERSON.NS": ("Nifty Auto", "^CNXAUTO"),
     "RELIANCE.NS": ("Nifty Energy", "^CNXENERGY"),
     "CHENNPETRO.NS": ("Nifty Energy", "^CNXENERGY"),
     "ONGC.NS": ("Nifty Energy", "^CNXENERGY"),
@@ -110,6 +133,7 @@ SECTOR_MAP = {
     "BPCL.NS": ("Nifty Energy", "^CNXENERGY"),
     "IOC.NS": ("Nifty Energy", "^CNXENERGY"),
     "POWERGRID.NS": ("Nifty Energy", "^CNXENERGY"),
+    "SUZLON.NS": ("Nifty Energy", "^CNXENERGY"),
     "TATASTEEL.NS": ("Nifty Metal", "^CNXMETAL"),
     "HINDALCO.NS": ("Nifty Metal", "^CNXMETAL"),
     "JSWSTEEL.NS": ("Nifty Metal", "^CNXMETAL"),
@@ -123,6 +147,7 @@ SECTOR_MAP = {
     "DABUR.NS": ("Nifty FMCG", "^CNXFMCG"),
     "MARICO.NS": ("Nifty FMCG", "^CNXFMCG"),
     "VBL.NS": ("Nifty FMCG", "^CNXFMCG"),
+    "GODREJCP.NS": ("Nifty FMCG", "^CNXFMCG"),
 }
 
 ALL_SECTOR_INDICES = [
@@ -140,20 +165,24 @@ US_INDICES = ["^GSPC", "^IXIC"]
 CATALYST_KEYWORDS = [
     "acqui",
     "merger",
-    "order",
+    "order win",
+    "wins order",
+    "bagged order",
     "approv",
-    "profit",
-    "launch",
     "stake",
     "refinanc",
     "contract",
-    "dividend",
-    "invest",
     "capex",
-    "wins",
     "deal",
-    "tax",
-    "relief",
+    "block deal",
+    "buyback",
+    "bonus",
+    "joint venture",
+    "launch",
+    "surge",
+    "rally",
+    "jump",
+    "upgrade",
 ]
 
 
@@ -165,11 +194,6 @@ def get_next_trading_day(dt: datetime) -> datetime:
 
 
 def get_active_trading_dates(now_ist: datetime):
-    """
-    Keeps 'Today' active right up until 3:25 PM IST so afternoon scans
-    show Today's evening BTST buy window (3:00-3:25 PM) -> Tomorrow's sell window.
-    After 3:25 PM IST (or on weekends), rolls forward to the next trading day.
-    """
     is_weekend = now_ist.weekday() >= 5
     current_minutes = now_ist.hour * 60 + now_ist.minute
     if not is_weekend and current_minutes < (15 * 60 + 25):
@@ -188,41 +212,64 @@ def is_market_hours(now_ist: datetime) -> bool:
 
 
 def is_btst_evening_window(now_ist: datetime) -> bool:
-    """True between 2:00 PM and 3:30 PM IST on trading days when live closing strength matters for BTST."""
     if now_ist.weekday() >= 5:
         return False
     mins = now_ist.hour * 60 + now_ist.minute
     return (14 * 60) <= mins <= (15 * 60 + 30)
 
 
-def fetch_single_news(sym: str):
+def format_age(hours_ago: float) -> str:
+    if hours_ago < 1.0:
+        return f"{max(int(hours_ago * 60), 1)}m ago"
+    if hours_ago < 24.0:
+        return f"{int(hours_ago)}h ago"
+    return f"{int(hours_ago // 24)}d ago"
+
+
+def fetch_single_news(args):
+    sym, max_age_hours = args
     clean_name = sym.replace(".NS", "")
-    headlines = []
+    fresh_headlines = []
     catalyst_hits = 0
+    now_utc = datetime.now(timezone.utc)
+
     try:
-        query = urllib.parse.quote(f"{clean_name} NSE stock")
+        query = urllib.parse.quote(f"{clean_name} NSE share")
         url = f"https://news.google.com/rss/search?q={query}&hl=en-IN&gl=IN&ceid=IN:en"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
-        for item in root.findall(".//item")[:5]:
+
+        for item in root.findall(".//item")[:8]:
             title = item.find("title").text or ""
-            pub_date = item.find("pubDate").text or ""
-            headlines.append((title, pub_date[:16]))
-            if any(kw in title.lower() for kw in CATALYST_KEYWORDS):
-                catalyst_hits += 1
+            pub_raw = item.find("pubDate").text or ""
+            try:
+                pub_dt = parsedate_to_datetime(pub_raw)
+                if pub_dt.tzinfo is None:
+                    pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                age_hours = (now_utc - pub_dt.astimezone(timezone.utc)).total_seconds() / 3600.0
+            except Exception:
+                age_hours = 999.0
+
+            if 0 <= age_hours <= max_age_hours:
+                age_label = format_age(age_hours)
+                fresh_headlines.append((title, age_label))
+                if any(kw in title.lower() for kw in CATALYST_KEYWORDS):
+                    catalyst_hits += 1
     except Exception:
         pass
-    return sym, headlines, catalyst_hits
+
+    return sym, fresh_headlines[:5], catalyst_hits
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def fetch_parallel_news(top_symbols: tuple):
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_parallel_news(top_symbols: tuple, max_age_hours: int):
     news_map = {}
     hits_map = {}
+    tasks = [(sym, max_age_hours) for sym in top_symbols]
     with ThreadPoolExecutor(max_workers=8) as executor:
-        for sym, headlines, hits in executor.map(fetch_single_news, top_symbols):
+        for sym, headlines, hits in executor.map(fetch_single_news, tasks):
             news_map[sym] = headlines
             hits_map[sym] = hits
     return news_map, hits_map
@@ -311,149 +358,161 @@ def get_index_stats(frames_dict: dict, symbol: str, now_ist: datetime, use_live_
         return False, 0.0
 
 
-def suggest_trade_schedules(
-    has_news: bool,
+def calculate_zerodha_costs(turnover: float, is_delivery: bool) -> float:
+    if turnover <= 0:
+        return 0.0
+    buy_val = turnover / 2.0
+    sell_val = turnover / 2.0
+    if is_delivery:
+        brokerage = 0.0
+        stt = round(0.001 * turnover)
+        txn_charges = 0.0000297 * turnover
+        sebi_charges = 0.000001 * turnover
+        stamp_duty = round(0.00015 * buy_val)
+        dp_charge = 15.34
+        gst = 0.18 * (brokerage + txn_charges + sebi_charges)
+        return round(brokerage + stt + txn_charges + sebi_charges + stamp_duty + dp_charge + gst, 2)
+    else:
+        brokerage = min(20.0, 0.0003 * buy_val) + min(20.0, 0.0003 * sell_val)
+        stt = round(0.00025 * sell_val)
+        txn_charges = 0.0000297 * turnover
+        sebi_charges = 0.000001 * turnover
+        stamp_duty = round(0.00003 * buy_val)
+        gst = 0.18 * (brokerage + txn_charges + sebi_charges)
+        return round(brokerage + stt + txn_charges + sebi_charges + stamp_duty + gst, 2)
+
+
+def build_independent_schedules(
+    pct_1d: float,
     close_pos: float,
-    is_oversold: bool,
-    vol_ratio: float,
+    rsi_14: float,
+    has_news: bool,
     trade_dt: datetime,
     next_trade_dt: datetime,
     now_ist: datetime,
 ):
     d1 = trade_dt.strftime("%a, %d %b")
     d2 = next_trade_dt.strftime("%a, %d %b")
-
-    # 1-Day Swing (BTST: Buy Today Evening -> Sell Tomorrow)
-    if close_pos >= 0.75 or has_news:
-        sw_buy = f"{d1} | 3:05–3:25 PM"
-        sw_sell = f"{d2} | 9:15–10:00 AM"
-    elif is_oversold:
-        sw_buy = f"{d1} | 3:00–3:25 PM"
-        sw_sell = f"{d2} | 9:30–10:30 AM"
-    else:
-        sw_buy = f"{d1} | 3:00–3:25 PM"
-        sw_sell = f"{d2} | 10:00–11:15 AM"
-
-    # Intraday (Same-Day Buy & Sell)
     mins_now = now_ist.hour * 60 + now_ist.minute
+
     if trade_dt.date() == now_ist.date() and mins_now >= (14 * 60 + 30):
         id_buy = f"{d1} | Session Ending (Use BTST)"
         id_sell = f"{d1} | 3:15 PM MIS Cutoff"
-    elif is_oversold or has_news:
-        id_buy = f"{d1} | 9:15–9:35 AM"
-        id_sell = f"{d1} | 10:15–11:15 AM"
-    elif close_pos >= 0.78 and vol_ratio >= 1.2:
-        id_buy = f"{d1} | 9:30–10:15 AM"
-        id_sell = f"{d1} | 2:15–3:05 PM"
+    elif pct_1d <= -1.0 or rsi_14 < 42 or has_news:
+        id_buy = f"{d1} | 9:15–9:35 AM (Open Bounce)"
+        id_sell = f"{d1} | 10:15–11:15 AM (Same Day)"
     else:
-        id_buy = f"{d1} | 9:45–10:30 AM"
-        id_sell = f"{d1} | 2:15–3:00 PM"
+        id_buy = f"{d1} | 9:30–10:15 AM (ORB)"
+        id_sell = f"{d1} | 2:15–3:05 PM (Before 3:25 Cutoff)"
 
-    return id_buy, id_sell, sw_buy, sw_sell
+    if close_pos >= 0.80 or has_news:
+        btst_buy = f"{d1} | 3:05–3:25 PM (Evening)"
+        btst_sell = f"{d2} | 9:15–10:00 AM (Tomorrow Open)"
+    else:
+        btst_buy = f"{d1} | 3:00–3:25 PM (Evening)"
+        btst_sell = f"{d2} | 9:30–10:30 AM (Tomorrow)"
+
+    return id_buy, id_sell, btst_buy, btst_sell
 
 
-# --- SIDEBAR CONTROLS ---
-st.sidebar.header("⚙️ Scanner Configuration")
+st.sidebar.header("⚙️ Scanner & Reality Settings")
 
 universe_choice = st.sidebar.selectbox(
     "Stock Universe",
     options=[
-        "Nifty 100 Combined (100+ Stocks)",
-        "Nifty 50 Only (50 Stocks)",
-        "Nifty Next 50 Only (50+ Stocks)",
-        "My Custom Watchlist (20 Stocks)",
+        "Nifty 100 + High-Beta Midcaps (125+ Stocks)",
+        "Nifty 50 Only (52 Stocks)",
+        "High-Beta Midcaps & F&O Leaders (25 Stocks)",
+        "My Custom Watchlist (22 Stocks)",
     ],
     index=0,
-    help="Choose how many NSE stocks to scan.",
+    help="Includes updated NSE symbols (ETERNAL, TMCV, TMPV) plus high-beta midcap leaders.",
 )
 
-if universe_choice == "Nifty 50 Only (50 Stocks)":
+if universe_choice == "Nifty 50 Only (52 Stocks)":
     base_list = NIFTY_50
-elif universe_choice == "Nifty Next 50 Only (50+ Stocks)":
-    base_list = NIFTY_NEXT_50
-elif universe_choice == "Nifty 100 Combined (100+ Stocks)":
-    base_list = sorted(list(set(NIFTY_50 + NIFTY_NEXT_50 + CUSTOM_WATCHLIST)))
+elif universe_choice == "High-Beta Midcaps & F&O Leaders (25 Stocks)":
+    base_list = HIGH_BETA_MIDCAPS
+elif universe_choice == "Nifty 100 + High-Beta Midcaps (125+ Stocks)":
+    base_list = sorted(list(set(NIFTY_50 + NIFTY_NEXT_50 + HIGH_BETA_MIDCAPS + CUSTOM_WATCHLIST)))
 else:
     base_list = CUSTOM_WATCHLIST
 
 custom_extra = st.sidebar.text_input(
     "Add Extra Tickers (optional, comma-separated)",
     value="",
-    placeholder="e.g. SUZLON.NS, HAL.NS",
+    placeholder="e.g. HAL.NS, KAYNES.NS",
 )
 extra_list = [t.strip().upper() for t in custom_extra.split(",") if t.strip()]
 tickers = sorted(list(set(base_list + extra_list)))
 
+st.sidebar.subheader("💰 Capital & Volatility Reality Filters")
+capital_per_trade = st.sidebar.number_input(
+    "Capital per Trade (₹)",
+    min_value=5000,
+    max_value=5000000,
+    value=50000,
+    step=5000,
+    help="Calculates exact integer shares you can buy on NSE and deducts real Zerodha brokerage, STT & DP charges.",
+)
+min_atr_pct = st.sidebar.slider(
+    "Min Daily Volatility (ATR %)",
+    0.0,
+    4.0,
+    1.5,
+    0.1,
+    help="Filters out slow-moving stocks whose daily swing barely covers Indian STT & DP taxes.",
+)
+
 now_ist = datetime.now(IST)
 default_live_btst = is_btst_evening_window(now_ist)
 use_live_afternoon = st.sidebar.checkbox(
-    "Use Live Today Bar for Evening BTST Scan",
+    "Use Live Today Bar (Evening BTST Mode)",
     value=default_live_btst,
-    help="Automatically turns ON between 2:00 PM and 3:30 PM IST so you see today's real-time closing strength for your 3:00–3:25 PM BTST buy.",
+    help="Automatically turns ON between 2:00 PM and 3:30 PM IST so you see today's live closing strength for 3:05–3:25 PM BTST buys.",
 )
 
-st.sidebar.subheader("Parameter Weights (Tap ? for Info)")
-w_rebound = st.sidebar.slider(
-    "1. Technical Rebound", 0, 50, 25,
-    help="Checks if a stock dropped recently into oversold territory (low RSI) and is due for a bounce back up.",
+st.sidebar.subheader("📰 Fresh News & Guardrails")
+news_max_hours = st.sidebar.slider(
+    "Max News Age (Hours)", 12, 72, 36, step=6,
+    help="Strictly ignores Google News headlines older than this window.",
 )
-w_close_str = st.sidebar.slider(
-    "2. Closing Strength (Near High)", 0, 50, 20,
-    help="Checks if the stock is closing near the top of its daily range—crucial for BTST (Buy Today Evening, Sell Tomorrow).",
+news_bonus_pts = st.sidebar.slider(
+    "Fresh Catalyst Bonus Points", 0, 30, 20,
+    help="Extra points awarded when a verified corporate catalyst headline was published within the Max News Age window.",
 )
-w_sector = st.sidebar.slider(
-    "3. Sector Index Tailwind", 0, 50, 15,
-    help="Checks if the stock's specific industry index (like Nifty Bank, IT, or Pharma) is trending upward.",
-)
-w_news = st.sidebar.slider(
-    "4. News / Deal Catalyst", 0, 50, 20,
-    help="Scans recent headlines for major company events like mergers, acquisitions, or big order wins.",
-)
-w_index = st.sidebar.slider(
-    "5. Nifty 50 Index Tailwind", 0, 50, 5,
-    help="Checks if the overall Indian market (Nifty 50) is trending upward to help lift stocks.",
-)
-w_us = st.sidebar.slider(
-    "6. Overnight US / Global Cues", 0, 50, 5,
-    help="Checks if US markets (S&P 500 & Nasdaq) closed green overnight, which often sparks morning gap-ups in India.",
-)
-w_vol = st.sidebar.slider(
-    "7. Volume Spike", 0, 50, 5,
-    help="Checks if a stock traded much more heavily than its 20-day average, signaling strong buyer interest.",
-)
-w_val = st.sidebar.slider(
-    "8. Value / 52W Support", 0, 50, 5,
-    help="Checks if the stock is resting near a major price floor (like its 52-week low) where bargain buyers step in.",
-)
-
 top_n_news = st.sidebar.slider(
-    "News Deep-Scan Top Candidates", 10, 35, 25,
-    help="Fetches live Google News RSS headlines concurrently for the top technical setups.",
+    "News Deep-Scan Top Candidates", 15, 45, 30,
+    help="Fetches live Google News RSS headlines concurrently for top technical setups.",
 )
-run_btn = st.sidebar.button("🚀 Run Full Universe Scan", type="primary")
 
-# --- MAIN HEADER ---
+run_btn = st.sidebar.button("🚀 Run Dual-Algorithm Scan", type="primary")
+
 trade_dt, next_trade_dt = get_active_trading_dates(now_ist)
 
-st.title("📈 Top Gainer & BTST Radar (v5)")
+st.title("📈 Top Gainer & BTST Radar (v7) — Reality-Calibrated")
 if is_market_hours(now_ist) and use_live_afternoon:
-    mode_banner = "⚡ Evening BTST Live Mode: Using today's live intraday price & projected volume for your 3:00–3:25 PM buy."
+    mode_banner = "⚡ Evening BTST Live Mode: Evaluating today's live intraday strength for 3:05–3:25 PM BTST buys."
 elif is_market_hours(now_ist):
-    mode_banner = "🔒 Morning Lock Mode: Using last completed session close (enable 'Use Live Today Bar' after 2:00 PM for evening BTST)."
+    mode_banner = "🔒 Completed Close Lock: Evaluating last finalized close (best for 9:15 AM Intraday Rebounds)."
 else:
     mode_banner = "✅ Completed Daily Session Data Active."
 
 st.caption(
     f"Scan Time: {now_ist.strftime('%a, %d %b %Y • %I:%M %p IST')}  |  "
     f"Universe: {len(tickers)} NSE Stocks  |  "
-    f"1-Day Swing (BTST): Buy {trade_dt.strftime('%a, %d %b')} (3:00–3:25 PM) → Sell {next_trade_dt.strftime('%a, %d %b')} Morning\n\n"
+    f"Capital/Trade: ₹{capital_per_trade:,}  |  "
+    f"Min ATR: {min_atr_pct:.1f}%\n\n"
     f"{mode_banner}"
 )
 
-cache_key = f"v5_{universe_choice}_{len(tickers)}_{use_live_afternoon}_{w_rebound}_{w_close_str}_{w_sector}_{w_news}_{w_index}_{w_us}_{w_vol}_{w_val}"
+cache_key = (
+    f"v7_{universe_choice}_{len(tickers)}_{use_live_afternoon}_"
+    f"{capital_per_trade}_{min_atr_pct}_{news_max_hours}_{news_bonus_pts}_{top_n_news}"
+)
 
-if run_btn or st.session_state.get("last_key_v5") != cache_key:
-    with st.spinner(f"Scanning {len(tickers)} NSE stocks & fetching news catalysts..."):
+if run_btn or st.session_state.get("last_key_v7") != cache_key:
+    with st.spinner(f"Running independent Intraday & BTST algorithms across {len(tickers)} NSE stocks..."):
         frames_dict = fetch_market_data(tuple(tickers))
 
         nifty_bullish, nifty_change = get_index_stats(frames_dict, "^NSEI", now_ist, use_live_afternoon)
@@ -480,16 +539,26 @@ if run_btn or st.session_state.get("last_key_v5") != cache_key:
                 vol = df["Volume"]
 
                 last_close = float(close.iloc[-1])
+                if last_close <= 0 or last_close > capital_per_trade:
+                    continue
+
                 prev_close = float(close.iloc[-2])
+                prev2_close = float(close.iloc[-3])
                 day_high = float(high.iloc[-1])
                 day_low = float(low.iloc[-1])
-                pct_change = ((last_close - prev_close) / prev_close) * 100
+
+                pct_1d = ((last_close - prev_close) / prev_close) * 100
+                pct_2d = ((last_close - prev2_close) / prev2_close) * 100
 
                 day_range = day_high - day_low
                 close_pos = ((last_close - day_low) / day_range) if day_range > 0 else 0.5
 
                 rsi_14 = compute_rsi(close, 14)
                 atr_14 = compute_atr(df, 14)
+                atr_pct = (atr_14 / last_close) * 100
+                if atr_pct < min_atr_pct:
+                    continue
+
                 dma_20 = float(close.rolling(20).mean().iloc[-1])
                 low_52w = float(close.min())
 
@@ -500,42 +569,46 @@ if run_btn or st.session_state.get("last_key_v5") != cache_key:
                 dist_52w_low = ((last_close - low_52w) / low_52w) * 100
                 dist_dma20 = ((last_close - dma_20) / dma_20) * 100
 
-                rebound_raw = 0.0
-                if -7.0 <= pct_change <= -0.8:
-                    rebound_raw += 0.6
-                if rsi_14 < 42:
-                    rebound_raw += 0.4
-                elif rsi_14 < 50:
-                    rebound_raw += 0.2
-                s_rebound = rebound_raw * w_rebound
-
-                close_str_raw = max((close_pos - 0.5) * 2.0, 0.0)
-                s_close_str = close_str_raw * w_close_str
-
                 sec_name, sec_sym = SECTOR_MAP.get(sym, ("Nifty 50", "^NSEI"))
-                sec_bullish, _ = sector_cache.get(sec_sym, (nifty_bullish, nifty_change))
-                s_sector = (1.0 if sec_bullish else 0.35) * w_sector
+                sec_bullish, sec_chg = sector_cache.get(sec_sym, (nifty_bullish, nifty_change))
 
-                s_index = (1.0 if nifty_bullish else 0.4) * w_index
+                # ALGORITHM 1: INTRADAY SCORE (Max 80 tech pts)
+                # Focuses on oversold mean-reversion dips, high ATR% swing potential, and volume activity
+                id_dip = 0.0
+                if -8.5 <= pct_1d <= -1.2:
+                    id_dip += 22.0
+                elif -1.2 < pct_1d <= -0.3:
+                    id_dip += 10.0
+                if pct_2d <= -2.5:
+                    id_dip += 8.0
 
-                global_sensitive = sec_sym in ["^CNXIT", "^CNXPHARMA", "^CNXMETAL"]
-                if us_bullish:
-                    us_raw = 1.0 if global_sensitive else 0.85
+                id_rsi = 22.0 if rsi_14 < 36 else (15.0 if rsi_14 < 44 else (6.0 if rsi_14 < 52 else 0.0))
+                id_atr = min(max((atr_pct - 1.2) / 2.3, 0.0), 1.0) * 16.0
+                id_sec = 12.0 if sec_chg <= -1.0 else (7.0 if sec_bullish else 4.0)
+                id_tech = id_dip + id_rsi + id_atr + id_sec
+
+                # ALGORITHM 2: 1-DAY SWING / BTST SCORE (Max 80 tech pts)
+                # Focuses on green trend continuation, closing near day's high, above 20-DMA, and volume accumulation
+                btst_close = max((close_pos - 0.55) / 0.45, 0.0) * 30.0 if pct_1d > 0 else 0.0
+                if 0.5 <= pct_1d <= 7.5:
+                    btst_mom = 16.0
+                elif 0.0 < pct_1d < 0.5:
+                    btst_mom = 8.0
                 else:
-                    us_raw = 0.25 if global_sensitive else 0.45
-                s_us = us_raw * w_us
+                    btst_mom = 0.0
 
-                vol_raw = min(max((vol_ratio - 0.8) / 1.2, 0.0), 1.0)
-                s_vol = vol_raw * w_vol
+                btst_trend = 10.0 if last_close >= dma_20 else 2.0
+                btst_vol = min(max((vol_ratio - 0.9) / 1.1, 0.0), 1.0) * 14.0
+                btst_macro = (6.0 if sec_bullish else 2.0) + (4.0 if (nifty_bullish or us_bullish) else 1.0)
 
-                val_raw = 0.0
-                if dist_52w_low <= 15.0:
-                    val_raw += 0.5
-                if -3.0 <= dist_dma20 <= 2.0:
-                    val_raw += 0.5
-                s_val = val_raw * w_val
+                # Exhaustion & Circuit Guardrail: penalize over-extended runs (>7.5% jump or RSI > 78)
+                exhaustion_penalty = 0.0
+                if pct_1d > 7.5:
+                    exhaustion_penalty += 18.0
+                if rsi_14 > 78.0:
+                    exhaustion_penalty += 12.0
 
-                tech_points = s_rebound + s_close_str + s_sector + s_index + s_us + s_vol + s_val
+                btst_tech = max(btst_close + btst_mom + btst_trend + btst_vol + btst_macro - exhaustion_penalty, 0.0)
 
                 prelim_items.append(
                     {
@@ -543,219 +616,249 @@ if run_btn or st.session_state.get("last_key_v5") != cache_key:
                         "clean_name": sym.replace(".NS", ""),
                         "sec_name": sec_name,
                         "sec_sym": sec_sym,
-                        "sec_bullish": sec_bullish,
+                        "sec_chg": sec_chg,
                         "last_close": last_close,
-                        "pct_change": pct_change,
+                        "pct_1d": pct_1d,
                         "close_pos": close_pos,
                         "rsi_14": rsi_14,
                         "atr_14": atr_14,
+                        "atr_pct": atr_pct,
                         "vol_ratio": vol_ratio,
-                        "s_rebound": s_rebound,
-                        "tech_points": tech_points,
+                        "id_tech": id_tech,
+                        "btst_tech": btst_tech,
+                        "exhausted": exhaustion_penalty > 0,
+                        "best_tech": max(id_tech, btst_tech),
                     }
                 )
             except Exception:
                 continue
 
-        prelim_items.sort(key=lambda x: x["tech_points"], reverse=True)
+        prelim_items.sort(key=lambda x: x["best_tech"], reverse=True)
         top_syms_tuple = tuple(item["sym"] for item in prelim_items[:top_n_news])
 
-        if w_news > 0 and top_syms_tuple:
-            news_cache, hits_map = fetch_parallel_news(top_syms_tuple)
+        if news_bonus_pts > 0 and top_syms_tuple:
+            news_cache, hits_map = fetch_parallel_news(top_syms_tuple, news_max_hours)
         else:
             news_cache, hits_map = {}, {}
 
-        total_weight = max(
-            w_rebound + w_close_str + w_sector + w_news + w_index + w_us + w_vol + w_val,
-            1,
-        )
-
+        max_possible = 80.0 + float(news_bonus_pts)
         rows = []
         for item in prelim_items:
             sym = item["sym"]
             hits = hits_map.get(sym, 0)
-            news_raw = min(hits / 2.0, 1.0)
-            s_news = news_raw * w_news
+            news_pts = min(hits / 2.0, 1.0) * float(news_bonus_pts)
 
-            final_score = round(((item["tech_points"] + s_news) / total_weight) * 100, 1)
+            id_score = round(((item["id_tech"] + news_pts) / max_possible) * 100, 1)
+            btst_score = round(((item["btst_tech"] + news_pts) / max_possible) * 100, 1)
 
-            has_news_signal = s_news >= w_news * 0.5 and w_news > 0
-            is_oversold_signal = item["s_rebound"] >= w_rebound * 0.6 and w_rebound > 0
+            ref_price = item["last_close"]
+            atr = item["atr_14"]
+            qty = max(int(math.floor(capital_per_trade / ref_price)), 1)
+            deployed = round(qty * ref_price, 2)
 
-            triggers = []
-            if has_news_signal:
-                triggers.append("📰 Deal/News")
-            if item["close_pos"] >= 0.80:
-                triggers.append(f"🔥 Closed {int(item['close_pos']*100)}% High")
-            if is_oversold_signal:
-                triggers.append("🔄 Oversold Bounce")
-            if item["sec_bullish"] and item["sec_sym"] != "^NSEI":
-                triggers.append(f"📈 {item['sec_name']} Up")
-            if item["vol_ratio"] >= 1.3:
-                triggers.append(f"📊 {item['vol_ratio']:.1f}x Vol")
+            # Intraday Levels (1.0x ATR target / 0.6x ATR SL) & MIS Net Profit
+            id_target = round(ref_price + (1.0 * atr), 2)
+            id_sl = round(ref_price - (0.6 * atr), 2)
+            id_turnover = qty * (ref_price + id_target)
+            id_costs = calculate_zerodha_costs(id_turnover, is_delivery=False)
+            id_net_profit = round((qty * (id_target - ref_price)) - id_costs, 2)
 
-            id_buy, id_sell, sw_buy, sw_sell = suggest_trade_schedules(
-                has_news_signal,
+            # 1-Day Swing BTST Levels (1.6x ATR target / 0.9x ATR SL) & CNC Delivery Net Profit
+            btst_target = round(ref_price + (1.6 * atr), 2)
+            btst_sl = round(ref_price - (0.9 * atr), 2)
+            btst_turnover = qty * (ref_price + btst_target)
+            btst_costs = calculate_zerodha_costs(btst_turnover, is_delivery=True)
+            btst_net_profit = round((qty * (btst_target - ref_price)) - btst_costs, 2)
+
+            id_buy, id_sell, btst_buy, btst_sell = build_independent_schedules(
+                item["pct_1d"],
                 item["close_pos"],
-                is_oversold_signal,
-                item["vol_ratio"],
+                item["rsi_14"],
+                hits > 0,
                 trade_dt,
                 next_trade_dt,
                 now_ist,
             )
 
-            ref_price = item["last_close"]
-            atr = item["atr_14"]
-            target_px = round(ref_price + (1.2 * atr), 2)
-            sl_px = round(ref_price - (0.7 * atr), 2)
+            triggers = []
+            if hits > 0:
+                triggers.append(f"📰 Fresh News ({hits})")
+            if item["exhausted"]:
+                triggers.append("⚠️ Over-Extended Penalized")
+            if item["close_pos"] >= 0.80 and item["pct_1d"] > 0:
+                triggers.append(f"🔥 Closed {int(item['close_pos']*100)}% High")
+            if item["pct_1d"] <= -1.2:
+                triggers.append(f"📉 {item['pct_1d']:+.1f}% Dip")
+            if item["rsi_14"] < 40:
+                triggers.append(f"🎯 RSI {item['rsi_14']:.0f}")
+            if item["vol_ratio"] >= 1.3:
+                triggers.append(f"📊 {item['vol_ratio']:.1f}x Vol")
 
             rows.append(
                 {
                     "Symbol": item["clean_name"],
                     "Ticker": sym,
                     "Sector": item["sec_name"],
-                    "Readiness Score": final_score,
-                    "1-Day Swing Buy (Evening)": sw_buy,
-                    "1-Day Swing Sell (Tomorrow)": sw_sell,
-                    "Intraday Buy (IST)": id_buy,
-                    "Intraday Sell (IST)": id_sell,
-                    "Target (₹)": target_px,
-                    "Stop-Loss (₹)": sl_px,
+                    "BTST Score": btst_score,
+                    "Intraday Score": id_score,
+                    "Qty (Shares)": qty,
+                    "Capital Used (₹)": deployed,
                     "Ref Price (₹)": round(ref_price, 2),
-                    "Session %": round(item["pct_change"], 2),
+                    "BTST Buy (Evening)": btst_buy,
+                    "BTST Sell (Tomorrow)": btst_sell,
+                    "BTST Target (₹)": btst_target,
+                    "BTST SL (₹)": btst_sl,
+                    "BTST Net Profit (₹)": btst_net_profit,
+                    "Intraday Buy": id_buy,
+                    "Intraday Sell": id_sell,
+                    "Intraday Target (₹)": id_target,
+                    "Intraday SL (₹)": id_sl,
+                    "Intraday Net Profit (₹)": id_net_profit,
+                    "1D %": round(item["pct_1d"], 2),
+                    "ATR %": round(item["atr_pct"], 2),
                     "Close Str %": int(round(item["close_pos"] * 100)),
                     "14D RSI": round(item["rsi_14"], 1),
                     "Vol Ratio": round(item["vol_ratio"], 2),
-                    "Key Triggers": " | ".join(triggers) if triggers else "Index Beta",
+                    "Key Triggers": " | ".join(triggers) if triggers else "Sector / Index Beta",
                 }
             )
 
-        if rows:
-            results_df = (
-                pd.DataFrame(rows)
-                .sort_values(by="Readiness Score", ascending=False)
-                .reset_index(drop=True)
-            )
-            results_df.insert(0, "Rank", range(1, len(results_df) + 1))
-        else:
-            results_df = pd.DataFrame()
+        results_df = pd.DataFrame(rows) if rows else pd.DataFrame()
+        st.session_state["scan_results_v7"] = results_df
+        st.session_state["frames_dict_v7"] = frames_dict
+        st.session_state["news_cache_v7"] = news_cache
+        st.session_state["market_cues_v7"] = (nifty_change, us_avg_chg)
+        st.session_state["last_key_v7"] = cache_key
 
-        st.session_state["scan_results_v5"] = results_df
-        st.session_state["frames_dict_v5"] = frames_dict
-        st.session_state["news_cache_v5"] = news_cache
-        st.session_state["market_cues_v5"] = (nifty_change, us_avg_chg)
-        st.session_state["last_key_v5"] = cache_key
+results_df = st.session_state.get("scan_results_v7", pd.DataFrame())
+frames_dict = st.session_state.get("frames_dict_v7", {})
+news_cache = st.session_state.get("news_cache_v7", {})
+nifty_change, us_avg_chg = st.session_state.get("market_cues_v7", (0.0, 0.0))
 
-results_df = st.session_state.get("scan_results_v5", pd.DataFrame())
-frames_dict = st.session_state.get("frames_dict_v5", {})
-news_cache = st.session_state.get("news_cache_v5", {})
-nifty_change, us_avg_chg = st.session_state.get("market_cues_v5", (0.0, 0.0))
-
-# --- TOP KPI METRICS ---
 if not results_df.empty:
-    top_pick = results_df.iloc[0]
+    top_btst = results_df.sort_values("BTST Score", ascending=False).iloc[0]
+    top_id = results_df.sort_values("Intraday Score", ascending=False).iloc[0]
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric(
         "Nifty 50 Trend",
         f"{nifty_change:+.2f}%",
-        "Bullish Tailwind" if nifty_change >= 0 else "Cautious Open",
+        "Bullish Tailwind" if nifty_change >= 0 else "Mean-Reversion Favored",
     )
     c2.metric(
-        "Overnight US Cues (S&P/Nasdaq)",
+        "Overnight US Cues",
         f"{us_avg_chg:+.2f}%",
-        "Positive Gap Cue" if us_avg_chg >= 0 else "Soft Global Cue",
+        "Positive Cue" if us_avg_chg >= 0 else "Soft Global Cue",
     )
     c3.metric(
-        "#1 Ranked BTST Setup",
-        f"{top_pick['Symbol']} ({top_pick['Readiness Score']}/100)",
-        f"Buy: {top_pick['1-Day Swing Buy (Evening)'].split(' | ')[1]}",
+        "#1 1-Day Swing (BTST)",
+        f"{top_btst['Symbol']} ({top_btst['BTST Score']})",
+        f"{top_btst['Qty (Shares)']} sh | Net Est: +₹{top_btst['BTST Net Profit (₹)']:,.0f}",
+    )
+    c4.metric(
+        "#1 Intraday Setup",
+        f"{top_id['Symbol']} ({top_id['Intraday Score']})",
+        f"{top_id['Qty (Shares)']} sh | Net Est: +₹{top_id['Intraday Net Profit (₹)']:,.0f}",
     )
 
     st.divider()
 
-    # --- VIEW CONTROLS ---
     f1, f2 = st.columns([2, 1])
     with f1:
-        trade_mode = st.radio(
-            "Select Schedule View:",
+        algo_view = st.radio(
+            "Select Active Algorithm Ranking:",
             options=[
-                "1-Day Swing (BTST: Buy Evening -> Sell Tomorrow)",
-                "Both (1-Day Swing + Intraday)",
-                "Intraday Only",
+                "🌙 1-Day Swing / BTST Algorithm (Buy Evening -> Sell Tomorrow)",
+                "⚡ Intraday Algorithm (Same-Day Bounce & Volatility)",
             ],
             horizontal=True,
         )
     with f2:
-        max_len = len(results_df)
-        opts = sorted(list(set([min(15, max_len), min(25, max_len), min(50, max_len), max_len])))
-        show_top_k = st.selectbox(
-            "Show Top Ranked Stocks:",
-            options=opts,
-            index=min(1, len(opts) - 1),
-        )
+        show_top_k = st.selectbox("Rows to Display:", options=[15, 25, 40, 60], index=1)
 
-    base_cols = ["Rank", "Symbol", "Readiness Score"]
-    price_cols = ["Ref Price (₹)", "Target (₹)", "Stop-Loss (₹)"]
-    metric_cols = ["Session %", "Close Str %", "14D RSI", "Vol Ratio", "Key Triggers"]
-
-    if trade_mode == "1-Day Swing (BTST: Buy Evening -> Sell Tomorrow)":
-        display_cols = (
-            base_cols
-            + ["1-Day Swing Buy (Evening)", "1-Day Swing Sell (Tomorrow)"]
-            + price_cols
-            + metric_cols
+    if algo_view.startswith("🌙"):
+        ranked_df = results_df.sort_values(by="BTST Score", ascending=False).reset_index(drop=True)
+        ranked_df.insert(0, "Rank", range(1, len(ranked_df) + 1))
+        display_cols = [
+            "Rank",
+            "Symbol",
+            "BTST Score",
+            "Intraday Score",
+            "Qty (Shares)",
+            "Ref Price (₹)",
+            "BTST Buy (Evening)",
+            "BTST Sell (Tomorrow)",
+            "BTST Target (₹)",
+            "BTST SL (₹)",
+            "BTST Net Profit (₹)",
+            "1D %",
+            "Close Str %",
+            "ATR %",
+            "Vol Ratio",
+            "Key Triggers",
+        ]
+        st.subheader(f"🌙 Top {min(show_top_k, len(ranked_df))} 1-Day Swing (BTST) Picks")
+        st.caption(
+            "BTST Net Profit deducts Zerodha CNC delivery STT (0.1% buy + 0.1% sell), stamp duty, and ₹15.34 DP charge."
         )
-    elif trade_mode == "Intraday Only":
-        display_cols = base_cols + ["Intraday Buy (IST)", "Intraday Sell (IST)"] + price_cols + metric_cols
     else:
-        display_cols = (
-            base_cols
-            + [
-                "1-Day Swing Buy (Evening)",
-                "1-Day Swing Sell (Tomorrow)",
-                "Intraday Buy (IST)",
-                "Intraday Sell (IST)",
-            ]
-            + price_cols
-            + metric_cols
+        ranked_df = results_df.sort_values(by="Intraday Score", ascending=False).reset_index(drop=True)
+        ranked_df.insert(0, "Rank", range(1, len(ranked_df) + 1))
+        display_cols = [
+            "Rank",
+            "Symbol",
+            "Intraday Score",
+            "BTST Score",
+            "Qty (Shares)",
+            "Ref Price (₹)",
+            "Intraday Buy",
+            "Intraday Sell",
+            "Intraday Target (₹)",
+            "Intraday SL (₹)",
+            "Intraday Net Profit (₹)",
+            "1D %",
+            "14D RSI",
+            "ATR %",
+            "Vol Ratio",
+            "Key Triggers",
+        ]
+        st.subheader(f"⚡ Top {min(show_top_k, len(ranked_df))} Intraday Picks")
+        st.caption(
+            "Intraday Net Profit deducts Zerodha MIS brokerage (0.03% or ₹20), sell-side STT (0.025%), stamp duty, and GST."
         )
 
-    st.subheader(f"🏆 Top {min(show_top_k, len(results_df))} Ranked NSE Setups")
-    st.caption(
-        "1-Day Swing (BTST) enters in the evening closing window (3:00–3:25 PM IST) and exits into the next morning's opening liquidity wave."
-    )
     st.dataframe(
-        results_df[display_cols].head(show_top_k),
+        ranked_df[display_cols].head(show_top_k),
         use_container_width=True,
         hide_index=True,
     )
 
-    # --- DRILL-DOWN INSPECTOR ---
     st.divider()
-    st.subheader("🔍 Stock Trade Plan, Levels & Catalyst Inspector")
+    st.subheader("🔍 Stock Execution Ticket & Fresh News Inspector")
     selected_sym = st.selectbox(
-        "Select a ranked stock to inspect full schedule, target/SL & news:",
-        options=results_df["Ticker"].tolist(),
-        format_func=lambda x: f"#{int(results_df.loc[results_df['Ticker']==x, 'Rank'].values[0])} — {x.replace('.NS', '')}",
+        "Select a stock to view both Intraday and 1-Day Swing execution plans:",
+        options=ranked_df["Ticker"].tolist(),
+        format_func=lambda x: f"#{int(ranked_df.loc[ranked_df['Ticker']==x, 'Rank'].values[0])} — {x.replace('.NS', '')}",
     )
 
-    sel_row = results_df[results_df["Ticker"] == selected_sym].iloc[0]
+    sel_row = ranked_df[ranked_df["Ticker"] == selected_sym].iloc[0]
 
     t1, t2 = st.columns(2)
     with t1:
         st.info(
-            f"**🌙 1-Day Swing / BTST ({sel_row['Symbol']})**\n\n"
-            f"• **Buy (Evening):** {sel_row['1-Day Swing Buy (Evening)']} IST\n\n"
-            f"• **Sell (Tomorrow):** {sel_row['1-Day Swing Sell (Tomorrow)']} IST\n\n"
-            f"• **ATR Target:** ₹{sel_row['Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['Stop-Loss (₹)']}"
+            f"**🌙 1-Day Swing / BTST Ticket ({sel_row['Symbol']}) — Score: {sel_row['BTST Score']}/100**\n\n"
+            f"• **Buy Qty:** {sel_row['Qty (Shares)']} shares (~₹{sel_row['Capital Used (₹)']:,.0f})\n\n"
+            f"• **Buy Window:** {sel_row['BTST Buy (Evening)']} IST\n\n"
+            f"• **Sell Window:** {sel_row['BTST Sell (Tomorrow)']} IST\n\n"
+            f"• **Target:** ₹{sel_row['BTST Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['BTST SL (₹)']}  |  **Est. Net Profit:** +₹{sel_row['BTST Net Profit (₹)']:,.2f}"
         )
     with t2:
         st.success(
-            f"**⚡ Intraday Window ({sel_row['Symbol']})**\n\n"
-            f"• **Buy:** {sel_row['Intraday Buy (IST)']} IST\n\n"
-            f"• **Sell:** {sel_row['Intraday Sell (IST)']} IST\n\n"
-            f"• **ATR Target:** ₹{sel_row['Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['Stop-Loss (₹)']}"
+            f"**⚡ Intraday MIS Ticket ({sel_row['Symbol']}) — Score: {sel_row['Intraday Score']}/100**\n\n"
+            f"• **Buy Qty:** {sel_row['Qty (Shares)']} shares (~₹{sel_row['Capital Used (₹)']:,.0f})\n\n"
+            f"• **Buy Window:** {sel_row['Intraday Buy']} IST\n\n"
+            f"• **Sell Window:** {sel_row['Intraday Sell']} IST\n\n"
+            f"• **Target:** ₹{sel_row['Intraday Target (₹)']}  |  **Stop-Loss:** ₹{sel_row['Intraday SL (₹)']}  |  **Est. Net Profit:** +₹{sel_row['Intraday Net Profit (₹)']:,.2f}"
         )
 
     col_chart, col_news = st.columns([3, 2])
@@ -767,15 +870,15 @@ if not results_df.empty:
             st.info("3-month chart unavailable for this symbol.")
 
     with col_news:
-        st.markdown(f"**Latest Headlines for {sel_row['Symbol']}**")
+        st.markdown(f"**Verified Fresh Headlines (≤ {news_max_hours}h) for {sel_row['Symbol']}**")
         headlines = news_cache.get(selected_sym, [])
         if headlines:
-            for title, date_str in headlines:
-                st.markdown(f"- **{title}** *({date_str})*")
+            for title, age_str in headlines:
+                st.markdown(f"- **{title}** *({age_str})*")
         else:
-            st.info("Headlines fetched for top candidates or no recent RSS items found.")
+            st.info(f"No fresh news headlines published within the last {news_max_hours} hours.")
 else:
-    st.error(
-        "⚠️ Yahoo Finance temporarily rate-limited the cloud server IP while downloading 100+ stocks at once. "
-        "Wait 30 seconds and click **Run Full Universe Scan** in the sidebar, or switch Stock Universe to **My Custom Watchlist (20 Stocks)**."
+    st.warning(
+        "No stocks matched your current Capital per Trade or Min ATR % filter, or Yahoo Finance temporarily rate-limited the cloud IP. "
+        "Try lowering **Min Daily Volatility (ATR %)** in the sidebar or click **Run Dual-Algorithm Scan**."
     )
