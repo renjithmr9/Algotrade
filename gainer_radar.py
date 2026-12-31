@@ -29,22 +29,23 @@ except ImportError:
 # ==============================================================================
 IST = timezone(timedelta(hours=5, minutes=30))
 
+# Official NSE Trading Holidays (2026) - Prevents false open signals on holidays
 NSE_HOLIDAYS_2026 = {
-    date(2026, 1, 26),   # Republic Day
-    date(2026, 3, 3),    # Holi
-    date(2026, 3, 26),   # Ram Navami
-    date(2026, 3, 31),   # Mahavir Jayanti
-    date(2026, 4, 3),    # Good Friday
-    date(2026, 4, 14),   # Dr. B.R. Ambedkar Jayanti
-    date(2026, 5, 1),    # Maharashtra Day
-    date(2026, 5, 28),   # Bakri Id
-    date(2026, 6, 26),   # Muharram
-    date(2026, 9, 14),   # Ganesh Chaturthi
-    date(2026, 10, 2),   # Mahatma Gandhi Jayanti
-    date(2026, 10, 20),  # Dussehra
-    date(2026, 11, 10),  # Diwali-Balipratipada
-    date(2026, 11, 24),  # Gurunanak Jayanti
-    date(2026, 12, 25),  # Christmas
+    date(2026, 1, 26),  # Republic Day
+    date(2026, 3, 3),   # Holi
+    date(2026, 3, 26),  # Ram Navami
+    date(2026, 3, 31),  # Mahavir Jayanti
+    date(2026, 4, 3),   # Good Friday
+    date(2026, 4, 14),  # Dr. B.R. Ambedkar Jayanti
+    date(2026, 5, 1),   # Maharashtra Day
+    date(2026, 5, 28),  # Bakri Id
+    date(2026, 6, 26),  # Muharram
+    date(2026, 9, 14),  # Ganesh Chaturthi
+    date(2026, 10, 2),  # Mahatma Gandhi Jayanti
+    date(2026, 10, 20), # Dussehra
+    date(2026, 11, 10), # Diwali-Balipratipada
+    date(2026, 11, 24), # Gurunanak Jayanti
+    date(2026, 12, 25), # Christmas
 }
 
 # ==============================================================================
@@ -186,17 +187,18 @@ def get_trade_dates(now_ist: datetime):
     return trade_dt, next_trade_dt
 
 # ==============================================================================
-# 4. DATA INGESTION (HYBRID: YFINANCE DAILY + INTRADAY VWAP/ORB)
+# 4. DATA INGESTION (EXPLICIT SOURCE STATUS & 30s INTRADAY CACHE)
 # ==============================================================================
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=120, show_spinner=False)
 def fetch_daily_market_data(tickers: tuple) -> dict:
+    """Chunked daily OHLCV downloader with retry protection."""
     all_symbols = sorted(list(set(tickers) | set(BENCHMARK_INDICES)))
     chunk_size = 45
     data_map = {}
 
     for i in range(0, len(all_symbols), chunk_size):
         chunk = all_symbols[i:i + chunk_size]
-        for _ in range(2):
+        for attempt in range(2):
             try:
                 raw = yf.download(
                     chunk,
@@ -216,10 +218,11 @@ def fetch_daily_market_data(tickers: tuple) -> dict:
                             sub = raw[sym].dropna(how="all")
                             if not sub.empty:
                                 data_map[sym] = sub
-                elif len(chunk) == 1:
-                    sub = raw.dropna(how="all")
-                    if not sub.empty:
-                        data_map[chunk[0]] = sub
+                else:
+                    if len(chunk) == 1:
+                        sub = raw.dropna(how="all")
+                        if not sub.empty:
+                            data_map[chunk[0]] = sub
                 break
             except Exception:
                 time.sleep(0.8)
@@ -229,7 +232,92 @@ def fetch_daily_market_data(tickers: tuple) -> dict:
 
     return data_map
 
-def compute_intraday_features(idf: pd.DataFrame) -> dict:
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_intraday_microstructure(
+    tickers: tuple,
+    kite_api_key: str = "",
+    kite_access_token: str = ""
+) -> tuple[dict, str, str]:
+    """
+    Returns (micro_map, feed_status, warning_msg).
+    Never silently swallows broker fallback errors.
+    """
+    micro_map = {}
+    feed_status = "DELAYED_YF"
+    warning_msg = ""
+
+    if not tickers:
+        return micro_map, feed_status, warning_msg
+
+    # Optional Broker API (Kite Connect) path for real-time NSE data
+    if HAS_KITE and kite_api_key and kite_access_token:
+        try:
+            kite = KiteConnect(api_key=kite_api_key)
+            kite.set_access_token(kite_access_token)
+            instruments = kite.instruments("NSE")
+            token_lookup = {f"{inst['tradingsymbol']}.NS": inst["instrument_token"] for inst in instruments}
+            now_ist = datetime.now(IST)
+            from_dt = now_ist - timedelta(days=5)
+
+            for sym in tickers:
+                tok = token_lookup.get(sym)
+                if not tok:
+                    continue
+                candles = kite.historical_data(tok, from_dt, now_ist, "15minute")
+                if candles:
+                    idf = pd.DataFrame(candles)
+                    idf.rename(columns={"date": "Datetime", "open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}, inplace=True)
+                    idf.set_index("Datetime", inplace=True)
+                    feat = compute_intraday_features(idf, source_label="LIVE_KITE")
+                    if feat:
+                        micro_map[sym] = feat
+            if micro_map:
+                return micro_map, "LIVE_KITE", ""
+            warning_msg = "Kite Connect returned empty candle data. Falling back to delayed Yahoo Finance 15m data."
+            feed_status = "DELAYED_YF_FALLBACK"
+        except Exception as exc:
+            warning_msg = f"Kite Connect failed ({exc}). Falling back to delayed Yahoo Finance 15m data."
+            feed_status = "DELAYED_YF_FALLBACK"
+
+    # Fallback: yfinance 15-minute bars (5 days)
+    chunk_size = 35
+    for i in range(0, len(tickers), chunk_size):
+        chunk = list(tickers[i:i + chunk_size])
+        try:
+            raw = yf.download(
+                chunk,
+                period="5d",
+                interval="15m",
+                group_by="ticker",
+                progress=False,
+                threads=True,
+            )
+            if raw is None or raw.empty:
+                continue
+
+            if isinstance(raw.columns, pd.MultiIndex):
+                for sym in chunk:
+                    if sym in raw.columns.get_level_values(0):
+                        sub = raw[sym].dropna(how="all")
+                        if not sub.empty:
+                            feat = compute_intraday_features(sub, source_label=feed_status)
+                            if feat:
+                                micro_map[sym] = feat
+            elif len(chunk) == 1:
+                sub = raw.dropna(how="all")
+                if not sub.empty:
+                    feat = compute_intraday_features(sub, source_label=feed_status)
+                    if feat:
+                        micro_map[chunk[0]] = feat
+        except Exception:
+            pass
+        if i + chunk_size < len(tickers):
+            time.sleep(0.35)
+
+    return micro_map, feed_status, warning_msg
+
+def compute_intraday_features(idf: pd.DataFrame, source_label: str = "DELAYED_YF") -> dict:
+    """Computes Session VWAP, 15-Min ORB High/Low, Intraday RVOL, and Last Bar Timestamp."""
     idx = idf.index
     if idx.tz is None:
         idx = idx.tz_localize("UTC").tz_convert(IST)
@@ -258,10 +346,12 @@ def compute_intraday_features(idf: pd.DataFrame) -> dict:
     if not prev_bars.empty:
         grouped = prev_bars.groupby(prev_bars.index.date)
         hist_vols = [float(g["Volume"].iloc[:n_bars].sum()) for _, g in grouped if len(g) >= min(n_bars, 2)]
-        avg_hist_vol = float(np.mean(hist_vols)) if hist_vols else today_vol
+        avg_hist_vol = np.mean(hist_vols) if hist_vols else today_vol
         intraday_rvol = today_vol / max(avg_hist_vol, 1.0)
     else:
         intraday_rvol = 1.0
+
+    last_bar_time = idf.index[-1].strftime("%d %b %H:%M IST")
 
     return {
         "vwap": vwap,
@@ -270,79 +360,9 @@ def compute_intraday_features(idf: pd.DataFrame) -> dict:
         "orb_low": orb_low,
         "orb_breakout": last_close > orb_high and n_bars >= 2,
         "intraday_rvol": round(intraday_rvol, 2),
+        "last_bar_time": last_bar_time,
+        "data_source": source_label,
     }
-
-@st.cache_data(ttl=120, show_spinner=False)
-def fetch_intraday_microstructure(tickers: tuple, kite_api_key: str = "", kite_access_token: str = "") -> dict:
-    micro_map = {}
-    if not tickers:
-        return micro_map
-
-    if HAS_KITE and kite_api_key and kite_access_token:
-        try:
-            kite = KiteConnect(api_key=kite_api_key)
-            kite.set_access_token(kite_access_token)
-            instruments = kite.instruments("NSE")
-            token_lookup = {f"{inst['tradingsymbol']}.NS": inst["instrument_token"] for inst in instruments}
-            now_ist = datetime.now(IST)
-            from_dt = now_ist - timedelta(days=5)
-
-            for sym in tickers:
-                tok = token_lookup.get(sym)
-                if not tok:
-                    continue
-                candles = kite.historical_data(tok, from_dt, now_ist, "15minute")
-                if candles:
-                    idf = pd.DataFrame(candles)
-                    idf.rename(
-                        columns={
-                            "date": "Datetime",
-                            "open": "Open",
-                            "high": "High",
-                            "low": "Low",
-                            "close": "Close",
-                            "volume": "Volume",
-                        },
-                        inplace=True,
-                    )
-                    idf.set_index("Datetime", inplace=True)
-                    micro_map[sym] = compute_intraday_features(idf)
-            if micro_map:
-                return micro_map
-        except Exception:
-            pass
-
-    chunk_size = 35
-    for i in range(0, len(tickers), chunk_size):
-        chunk = list(tickers[i:i + chunk_size])
-        try:
-            raw = yf.download(
-                chunk,
-                period="5d",
-                interval="15m",
-                group_by="ticker",
-                progress=False,
-                threads=True,
-            )
-            if raw is None or raw.empty:
-                continue
-
-            if isinstance(raw.columns, pd.MultiIndex):
-                for sym in chunk:
-                    if sym in raw.columns.get_level_values(0):
-                        sub = raw[sym].dropna(how="all")
-                        if not sub.empty:
-                            micro_map[sym] = compute_intraday_features(sub)
-            elif len(chunk) == 1:
-                sub = raw.dropna(how="all")
-                if not sub.empty:
-                    micro_map[chunk[0]] = compute_intraday_features(sub)
-        except Exception:
-            pass
-        if i + chunk_size < len(tickers):
-            time.sleep(0.35)
-
-    return micro_map
 
 def prepare_df(df: pd.DataFrame, now_ist: datetime, use_live_afternoon: bool) -> pd.DataFrame:
     if df is None or df.empty:
@@ -355,10 +375,11 @@ def prepare_df(df: pd.DataFrame, now_ist: datetime, use_live_afternoon: bool) ->
     if is_market_hours(now_ist) and last_bar_date == now_ist.date():
         if not use_live_afternoon:
             return df.iloc[:-1]
-        market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-        elapsed_mins = max((now_ist - market_open).total_seconds() / 60.0, 30.0)
-        scale_factor = min(375.0 / elapsed_mins, 4.0)
-        df.iloc[-1, df.columns.get_loc("Volume")] = df["Volume"].iloc[-1] * scale_factor
+        else:
+            market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+            elapsed_mins = max((now_ist - market_open).total_seconds() / 60.0, 30.0)
+            scale_factor = min(375.0 / elapsed_mins, 4.0)
+            df.iloc[-1, df.columns.get_loc("Volume")] = df["Volume"].iloc[-1] * scale_factor
     return df
 
 # ==============================================================================
@@ -454,7 +475,7 @@ def fetch_parallel_news(top_symbols: tuple, max_age_hours: int) -> dict:
     return news_map
 
 # ==============================================================================
-# 6. TECHNICAL INDICATORS & DUAL-ALGORITHM SCORING ENGINE
+# 6. TECHNICAL INDICATORS & SCORING ENGINE
 # ==============================================================================
 def compute_indicators(df: pd.DataFrame) -> dict:
     close = df["Close"]
@@ -552,8 +573,8 @@ def score_btst_tech(ind: dict, sector_bullish: bool, macro_bullish: bool) -> tup
 def score_intraday_tech(ind: dict, sector_pct_1d: float, micro: dict) -> tuple[float, list]:
     pts = 0.0
     triggers = []
-    has_micro = bool(micro)
 
+    has_micro = bool(micro)
     if has_micro:
         if micro.get("above_vwap"):
             pts += 12.0
@@ -585,11 +606,6 @@ def score_intraday_tech(ind: dict, sector_pct_1d: float, micro: dict) -> tuple[f
     elif 52 <= ind["rsi_14"] <= 68 and has_micro and micro.get("orb_breakout"):
         pts += 12.0
 
-    if sector_pct_1d <= -1.0:
-        pts += 8.0
-    elif sector_pct_1d < 0.0:
-        pts += 4.0
-
     dist_52w = ((ind["ref_price"] - ind["low_52w"]) / max(ind["low_52w"], 1.0)) * 100.0
     dist_20d = ((ind["ref_price"] - ind["dma_20"]) / max(ind["dma_20"], 1.0)) * 100.0
     if dist_52w <= 15.0 or (-3.5 <= dist_20d <= 1.5):
@@ -604,7 +620,7 @@ def score_intraday_tech(ind: dict, sector_pct_1d: float, micro: dict) -> tuple[f
     return min(pts, 80.0), triggers
 
 # ==============================================================================
-# 7. ZERODHA TAX, FEES & VOLATILITY-ADJUSTED POSITION SIZING
+# 7. ZERODHA TAX, FEES & VOLATILITY-ADJUSTED POSITION SIZING (FIXED)
 # ==============================================================================
 def calculate_trade_plan(
     ref_price: float,
@@ -630,26 +646,30 @@ def calculate_trade_plan(
 
     deployed = qty * ref_price
 
-    # Zerodha CNC (BTST) Charges
+    # Zerodha CNC (Delivery / BTST) Charges — Separated NSE txn + SEBI + ₹15.34 DP
     btst_sell_val = qty * btst_target
     btst_stt = 0.001 * (deployed + btst_sell_val)
-    btst_exch_sebi = 0.0000335 * (deployed + btst_sell_val)
+    btst_exch = 0.0000297 * (deployed + btst_sell_val)
+    btst_sebi = 0.000001 * (deployed + btst_sell_val)
     btst_stamp = 0.00015 * deployed
-    btst_gst = 0.18 * btst_exch_sebi
-    btst_dp = 15.93
+    btst_gst = 0.18 * (btst_exch + btst_sebi)
+    btst_dp = 15.34
     btst_net_profit = round(
-        (btst_sell_val - deployed) - (btst_stt + btst_exch_sebi + btst_stamp + btst_gst + btst_dp), 2
+        (btst_sell_val - deployed) - (btst_stt + btst_exch + btst_sebi + btst_stamp + btst_gst + btst_dp),
+        2,
     )
 
-    # Zerodha MIS (Intraday) Charges
+    # Zerodha MIS (Intraday) Charges — Separated NSE txn + SEBI
     intra_sell_val = qty * intra_target
     intra_brok = min(20.0, 0.0003 * deployed) + min(20.0, 0.0003 * intra_sell_val)
     intra_stt = 0.00025 * intra_sell_val
-    intra_exch_sebi = 0.0000335 * (deployed + intra_sell_val)
+    intra_exch = 0.0000297 * (deployed + intra_sell_val)
+    intra_sebi = 0.000001 * (deployed + intra_sell_val)
     intra_stamp = 0.00003 * deployed
-    intra_gst = 0.18 * (intra_brok + intra_exch_sebi)
+    intra_gst = 0.18 * (intra_brok + intra_exch + intra_sebi)
     intra_net_profit = round(
-        (intra_sell_val - deployed) - (intra_brok + intra_stt + intra_exch_sebi + intra_stamp + intra_gst), 2
+        (intra_sell_val - deployed) - (intra_brok + intra_stt + intra_exch + intra_sebi + intra_stamp + intra_gst),
+        2,
     )
 
     return {
@@ -679,7 +699,7 @@ def log_signals_to_csv(df: pd.DataFrame, now_ist: datetime):
 # ==============================================================================
 def main():
     st.set_page_config(
-        page_title="NSE Institutional Gainer & BTST Radar",
+        page_title="NSE Institutional Gainer & BTST Radar (v2.1)",
         page_icon="📡",
         layout="wide"
     )
@@ -816,7 +836,14 @@ def main():
 
     with st.spinner(f"Deep-scanning top {len(top_symbols)} candidates for live VWAP/ORB & verified news catalysts..."):
         news_map = fetch_parallel_news(top_symbols, max_news_age)
-        micro_map = fetch_intraday_microstructure(top_symbols, kite_api_key, kite_access_token)
+        micro_map, feed_status, feed_warning = fetch_intraday_microstructure(
+            top_symbols, kite_api_key, kite_access_token
+        )
+
+    if feed_warning:
+        st.warning(feed_warning)
+    elif feed_status != "LIVE_KITE":
+        st.info("ℹ️ Using delayed Yahoo Finance data (`DELAYED_YF`). Connect Zerodha Kite in the sidebar for live broker feeds and CSV audit logging.")
 
     btst_buy_win = f"{d1} | 3:05–3:25 PM (Evening)"
     btst_sell_win = f"{d2} | 9:15–10:15 AM (Tomorrow)"
@@ -845,8 +872,8 @@ def main():
         red_penalty = 15.0 if news_info["red_flag_hits"] > 0 else 0.0
 
         denom = 80.0 + float(news_bonus_pts)
-        btst_score = round(float(np.clip(((btst_raw + news_pts - red_penalty) / denom) * 100.0, 0.0, 100.0)), 1)
-        intra_score = round(float(np.clip(((intra_raw + news_pts - red_penalty) / denom) * 100.0, 0.0, 100.0)), 1)
+        btst_score = round(np.clip(((btst_raw + news_pts - red_penalty) / denom) * 100.0, 0.0, 100.0), 1)
+        intra_score = round(np.clip(((intra_raw + news_pts - red_penalty) / denom) * 100.0, 0.0, 100.0), 1)
 
         if news_info["catalyst_hits"] > 0:
             btst_trig.append(f"News Catalyst ({news_info['catalyst_hits']})")
@@ -864,6 +891,8 @@ def main():
         rows.append({
             "Symbol": sym.replace(".NS", ""),
             "Full_Symbol": sym,
+            "Feed": micro.get("data_source", "DAILY_YF"),
+            "Last Bar": micro.get("last_bar_time", item["df"].index[-1].strftime("%d %b (EOD)")),
             "BTST Score": btst_score,
             "Intraday Score": intra_score,
             "Max Score": max(btst_score, intra_score),
@@ -934,7 +963,7 @@ def main():
         view_df = results_df.sort_values("BTST Score", ascending=False).copy()
         view_df.insert(0, "Rank", range(1, len(view_df) + 1))
         display_cols = [
-            "Rank", "Symbol", "BTST Score", "BTST Buy Window", "BTST Sell Window",
+            "Rank", "Symbol", "Feed", "Last Bar", "BTST Score", "BTST Buy Window", "BTST Sell Window",
             "Ref Price (₹)", "Qty", "BTST Target (₹)", "BTST SL (₹)", "BTST Net Profit (₹)",
             "ATR %", "1D %", "Close Str %", "14D RSI", "Vol Ratio", "Turnover (₹ Cr)", "Key Triggers"
         ]
@@ -942,7 +971,7 @@ def main():
         view_df = results_df.sort_values("Intraday Score", ascending=False).copy()
         view_df.insert(0, "Rank", range(1, len(view_df) + 1))
         display_cols = [
-            "Rank", "Symbol", "Intraday Score", "Intra Buy Window", "Intra Sell Window",
+            "Rank", "Symbol", "Feed", "Last Bar", "Intraday Score", "Intra Buy Window", "Intra Sell Window",
             "Ref Price (₹)", "Qty", "Intra Target (₹)", "Intra SL (₹)", "Intra Net Profit (₹)",
             "VWAP", "ATR %", "1D %", "14D RSI", "Vol Ratio", "Turnover (₹ Cr)", "Key Triggers"
         ]
@@ -950,16 +979,19 @@ def main():
         view_df = results_df.sort_values("Max Score", ascending=False).copy()
         view_df.insert(0, "Rank", range(1, len(view_df) + 1))
         display_cols = [
-            "Rank", "Symbol", "BTST Score", "Intraday Score", "Ref Price (₹)", "Qty",
+            "Rank", "Symbol", "Feed", "Last Bar", "BTST Score", "Intraday Score", "Ref Price (₹)", "Qty",
             "BTST Target (₹)", "BTST Net Profit (₹)", "Intra Target (₹)", "Intra Net Profit (₹)",
             "ATR %", "1D %", "Close Str %", "14D RSI", "Vol Ratio", "Key Triggers"
         ]
 
     st.dataframe(view_df[display_cols], use_container_width=True, hide_index=True)
 
-    if run_scan:
+    # Gate audit logging strictly on live broker feed
+    if run_scan and feed_status == "LIVE_KITE":
         log_signals_to_csv(view_df[display_cols], now_ist)
-        st.toast("Top 10 signals logged to trade_signals_log.csv", icon="✅")
+        st.toast("Top 10 LIVE signals logged to trade_signals_log.csv", icon="✅")
+    elif run_scan:
+        st.toast("Skipped CSV audit log (using delayed yfinance fallback).", icon="⚠️")
 
     st.divider()
 
@@ -975,22 +1007,19 @@ def main():
             f"**🌙 1-Day Swing / BTST Plan (Score: {info['btst_score']}/100)**\n\n"
             f"- **Entry Window:** {btst_buy_win}\n"
             f"- **Exit Window:** {btst_sell_win}\n"
-            f"- **Position Size:** {plan['qty']} shares (₹{plan['deployed']:,.2f} deployed)\n"
-            f"- **Target:** ₹{plan['btst_target']} | **Stop-Loss:** ₹{plan['btst_sl']} (R:R 1:{plan['btst_rr']})\n"
-            f"- **Est. Post-Tax Net Profit (Zerodha CNC):** ₹{plan['btst_net_profit']:,.2f}"
+            f"- **Position Size:** `{plan['qty']} shares` (₹{plan['deployed']:,.2f} deployed)\n"
+            f"- **Target:** `₹{plan['btst_target']}` | **Stop-Loss:** `₹{plan['btst_sl']}` (R:R `1:{plan['btst_rr']}`)\n"
+            f"- **Est. Post-Tax Net Profit (Zerodha CNC):** `₹{plan['btst_net_profit']:,.2f}`"
         )
     with c2:
-        vwap_txt = (
-            f" | **Session VWAP:** ₹{micro['vwap']:.2f} | **15m ORB High:** ₹{micro['orb_high']:.2f}"
-            if micro else ""
-        )
+        vwap_txt = f" | **Session VWAP:** `₹{micro['vwap']:.2f}` | **15m ORB High:** `₹{micro['orb_high']:.2f}`" if micro else ""
         st.success(
             f"**⚡ Intraday Plan (Score: {info['intra_score']}/100)**\n\n"
             f"- **Entry Window:** {intra_buy_win}\n"
             f"- **Exit Window:** {intra_sell_win}\n"
-            f"- **Position Size:** {plan['qty']} shares (₹{plan['deployed']:,.2f} deployed){vwap_txt}\n"
-            f"- **Target:** ₹{plan['intra_target']} | **Stop-Loss:** ₹{plan['intra_sl']} (R:R 1:{plan['intra_rr']})\n"
-            f"- **Est. Post-Tax Net Profit (Zerodha MIS):** ₹{plan['intra_net_profit']:,.2f}"
+            f"- **Position Size:** `{plan['qty']} shares` (₹{plan['deployed']:,.2f} deployed){vwap_txt}\n"
+            f"- **Target:** `₹{plan['intra_target']}` | **Stop-Loss:** `₹{plan['intra_sl']}` (R:R `1:{plan['intra_rr']}`)\n"
+            f"- **Est. Post-Tax Net Profit (Zerodha MIS):** `₹{plan['intra_net_profit']:,.2f}`"
         )
 
     chart_col, news_col = st.columns([3, 2])
