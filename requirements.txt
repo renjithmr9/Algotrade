@@ -3,3 +3,4 @@ yfinance>=0.2.54
 pandas>=2.0.0
 numpy>=1.24.0
 curl_cffi
+kiteconnect>=5.0.0
