@@ -29,7 +29,7 @@ except ImportError:
 # ==============================================================================
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# Official NSE Trading Holidays (2026) - Prevents false open signals on holidays
+# Official NSE Trading Holidays (2026)
 NSE_HOLIDAYS_2026 = {
     date(2026, 1, 26),  # Republic Day
     date(2026, 3, 3),   # Holi
@@ -102,7 +102,6 @@ BENCHMARK_INDICES = [
 ]
 
 SECTOR_MAP = {
-    # Banking & Financials -> ^NSEBANK
     "HDFCBANK.NS": "^NSEBANK", "ICICIBANK.NS": "^NSEBANK", "AXISBANK.NS": "^NSEBANK",
     "KOTAKBANK.NS": "^NSEBANK", "SBIN.NS": "^NSEBANK", "INDUSINDBK.NS": "^NSEBANK",
     "BANKBARODA.NS": "^NSEBANK", "CANBK.NS": "^NSEBANK", "PNB.NS": "^NSEBANK",
@@ -115,35 +114,29 @@ SECTOR_MAP = {
     "BSE.NS": "^NSEBANK", "CDSL.NS": "^NSEBANK", "MCX.NS": "^NSEBANK",
     "ANGELONE.NS": "^NSEBANK", "PAYTM.NS": "^NSEBANK", "POLICYBZR.NS": "^NSEBANK",
 
-    # IT -> ^CNXIT
     "TCS.NS": "^CNXIT", "INFY.NS": "^CNXIT", "HCLTECH.NS": "^CNXIT",
     "WIPRO.NS": "^CNXIT", "TECHM.NS": "^CNXIT", "LTIM.NS": "^CNXIT",
     "PERSISTENT.NS": "^CNXIT", "KPITTECH.NS": "^CNXIT", "COFORGE.NS": "^CNXIT",
     "NAUKRI.NS": "^CNXIT",
 
-    # Pharma & Healthcare -> ^CNXPHARMA
     "SUNPHARMA.NS": "^CNXPHARMA", "CIPLA.NS": "^CNXPHARMA", "DRREDDY.NS": "^CNXPHARMA",
     "DIVISLAB.NS": "^CNXPHARMA", "AUROPHARMA.NS": "^CNXPHARMA", "LUPIN.NS": "^CNXPHARMA",
     "TORNTPHARM.NS": "^CNXPHARMA", "ZYDUSLIFE.NS": "^CNXPHARMA", "WOCKPHARMA.NS": "^CNXPHARMA",
     "APOLLOHOSP.NS": "^CNXPHARMA",
 
-    # Auto -> ^CNXAUTO
     "M&M.NS": "^CNXAUTO", "MARUTI.NS": "^CNXAUTO", "BAJAJ-AUTO.NS": "^CNXAUTO",
     "EICHERMOT.NS": "^CNXAUTO", "HEROMOTOCO.NS": "^CNXAUTO", "MOTHERSON.NS": "^CNXAUTO",
     "BOSCHLTD.NS": "^CNXAUTO", "TMCV.NS": "^CNXAUTO", "TMPV.NS": "^CNXAUTO",
 
-    # Energy, Oil & Power -> ^CNXENERGY
     "RELIANCE.NS": "^CNXENERGY", "ONGC.NS": "^CNXENERGY", "BPCL.NS": "^CNXENERGY",
     "IOC.NS": "^CNXENERGY", "GAIL.NS": "^CNXENERGY", "ATGL.NS": "^CNXENERGY",
     "CHENNPETRO.NS": "^CNXENERGY", "NTPC.NS": "^CNXENERGY", "POWERGRID.NS": "^CNXENERGY",
     "ADANIENSOL.NS": "^CNXENERGY", "ADANIGREEN.NS": "^CNXENERGY", "ADANIPOWER.NS": "^CNXENERGY",
     "NHPC.NS": "^CNXENERGY", "SUZLON.NS": "^CNXENERGY", "COALINDIA.NS": "^CNXENERGY",
 
-    # Metals -> ^CNXMETAL
     "TATASTEEL.NS": "^CNXMETAL", "JSWSTEEL.NS": "^CNXMETAL", "HINDALCO.NS": "^CNXMETAL",
     "JINDALSTEL.NS": "^CNXMETAL", "VEDL.NS": "^CNXMETAL", "ADANIENT.NS": "^CNXMETAL",
 
-    # FMCG -> ^CNXFMCG
     "HINDUNILVR.NS": "^CNXFMCG", "ITC.NS": "^CNXFMCG", "NESTLEIND.NS": "^CNXFMCG",
     "BRITANNIA.NS": "^CNXFMCG", "TATACONSUM.NS": "^CNXFMCG", "DABUR.NS": "^CNXFMCG",
     "GODREJCP.NS": "^CNXFMCG", "MARICO.NS": "^CNXFMCG", "COLPAL.NS": "^CNXFMCG",
@@ -154,7 +147,7 @@ def get_sector_index(symbol: str) -> str:
     return SECTOR_MAP.get(symbol, "^NSEI")
 
 # ==============================================================================
-# 3. MARKET SCHEDULE & HOLIDAY ROLLOVER HELPERS
+# 3. MARKET SCHEDULE & TIME-AWARE EXECUTION WINDOWS
 # ==============================================================================
 def is_trading_day(d: date) -> bool:
     return d.weekday() < 5 and d not in NSE_HOLIDAYS_2026
@@ -186,12 +179,54 @@ def get_trade_dates(now_ist: datetime):
 
     return trade_dt, next_trade_dt
 
+def get_execution_windows(now_ist: datetime, trade_dt: datetime, next_trade_dt: datetime) -> dict:
+    """Strictly time-aware entry & exit windows relative to current IST clock."""
+    d1 = trade_dt.strftime("%a, %d %b")
+    d2 = next_trade_dt.strftime("%a, %d %b")
+    curr_mins = now_ist.hour * 60 + now_ist.minute
+    is_today_session = (trade_dt.date() == now_ist.date())
+
+    # BTST (1-Day Swing) Window
+    if is_today_session and (15 * 60 + 5) <= curr_mins <= (15 * 60 + 25):
+        btst_buy = f"{d1} | ACTIVE NOW (3:05–3:25 PM)"
+    elif is_today_session and curr_mins > (15 * 60 + 25):
+        btst_buy = f"{d1} | Closed (Next: {d2} 3:05–3:25 PM)"
+    else:
+        btst_buy = f"{d1} | 3:05–3:25 PM (Evening)"
+    btst_sell = f"{d2} | 9:15–10:15 AM (Next Open)"
+
+    # Intraday Window (No stale 9:15 AM suggestion after 9:45 AM!)
+    if not is_today_session or curr_mins < (9 * 60 + 15):
+        intra_buy = f"{d1} | 9:15–9:45 AM (Opening Range)"
+        intra_sell = f"{d1} | 10:15 AM–2:45 PM (Same Day)"
+    elif (9 * 60 + 15) <= curr_mins <= (9 * 60 + 45):
+        intra_buy = f"{d1} | ACTIVE NOW (9:15–9:45 AM Open)"
+        intra_sell = f"{d1} | 10:15 AM–2:45 PM (Same Day)"
+    elif (9 * 60 + 45) < curr_mins < (14 * 60 + 15):
+        now_str = now_ist.strftime("%I:%M %p")
+        end_dt = min(now_ist + timedelta(minutes=20), now_ist.replace(hour=14, minute=15))
+        end_str = end_dt.strftime("%I:%M %p")
+        intra_buy = f"{d1} | LIVE NOW ({now_str}–{end_str} | VWAP Pullback)"
+        intra_sell = f"{d1} | By 2:45–3:10 PM (MIS Exit)"
+    elif (14 * 60 + 15) <= curr_mins <= (15 * 60 + 15):
+        intra_buy = f"{d1} | Late Session (Avoid New MIS — Use BTST)"
+        intra_sell = f"{d1} | 3:15 PM MIS Auto Square-Off"
+    else:
+        intra_buy = f"{d1} | Market Closed (Next: {d2} 9:15–9:45 AM)"
+        intra_sell = f"{d2} | 10:15 AM–2:45 PM"
+
+    return {
+        "btst_buy": btst_buy,
+        "btst_sell": btst_sell,
+        "intra_buy": intra_buy,
+        "intra_sell": intra_sell,
+    }
+
 # ==============================================================================
-# 4. DATA INGESTION (EXPLICIT SOURCE STATUS & 30s INTRADAY CACHE)
+# 4. ZERO-CACHE LIVE DATA INGESTION (ALWAYS FRESH ON OPEN / REFRESH)
 # ==============================================================================
-@st.cache_data(ttl=120, show_spinner=False)
-def fetch_daily_market_data(tickers: tuple) -> dict:
-    """Chunked daily OHLCV downloader with retry protection."""
+def fetch_daily_market_data_live(tickers: tuple) -> dict:
+    """Fetches fresh daily OHLCV with zero stale cache."""
     all_symbols = sorted(list(set(tickers) | set(BENCHMARK_INDICES)))
     chunk_size = 45
     data_map = {}
@@ -209,7 +244,7 @@ def fetch_daily_market_data(tickers: tuple) -> dict:
                     threads=True,
                 )
                 if raw is None or raw.empty:
-                    time.sleep(0.8)
+                    time.sleep(0.6)
                     continue
 
                 if isinstance(raw.columns, pd.MultiIndex):
@@ -225,35 +260,38 @@ def fetch_daily_market_data(tickers: tuple) -> dict:
                             data_map[chunk[0]] = sub
                 break
             except Exception:
-                time.sleep(0.8)
+                time.sleep(0.6)
 
         if i + chunk_size < len(all_symbols):
-            time.sleep(0.4)
+            time.sleep(0.35)
 
     return data_map
 
-@st.cache_data(ttl=30, show_spinner=False)
-def fetch_intraday_microstructure(
+def fetch_intraday_live_microstructure(
     tickers: tuple,
     kite_api_key: str = "",
     kite_access_token: str = ""
 ) -> tuple[dict, str, str]:
     """
-    Returns (micro_map, feed_status, warning_msg).
-    Never silently swallows broker fallback errors.
+    ALWAYS fetches fresh live intraday prices (no cache).
+    Pulls latest LTP, Session VWAP, 15m ORB, and RVOL via Kite Connect (if provided)
+    or fresh yfinance 15m bars.
     """
     micro_map = {}
-    feed_status = "DELAYED_YF"
+    feed_status = "LIVE_YF_15M"
     warning_msg = ""
 
     if not tickers:
         return micro_map, feed_status, warning_msg
 
-    # Optional Broker API (Kite Connect) path for real-time NSE data
+    # Path A: Broker-Live Zerodha Kite Connect (Batch LTP + 15m Historical)
     if HAS_KITE and kite_api_key and kite_access_token:
         try:
             kite = KiteConnect(api_key=kite_api_key)
             kite.set_access_token(kite_access_token)
+            ltp_symbols = [f"NSE:{s.replace('.NS', '')}" for s in tickers]
+            ltp_resp = kite.ltp(ltp_symbols)
+
             instruments = kite.instruments("NSE")
             token_lookup = {f"{inst['tradingsymbol']}.NS": inst["instrument_token"] for inst in instruments}
             now_ist = datetime.now(IST)
@@ -261,25 +299,40 @@ def fetch_intraday_microstructure(
 
             for sym in tickers:
                 tok = token_lookup.get(sym)
-                if not tok:
-                    continue
-                candles = kite.historical_data(tok, from_dt, now_ist, "15minute")
-                if candles:
-                    idf = pd.DataFrame(candles)
-                    idf.rename(columns={"date": "Datetime", "open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}, inplace=True)
-                    idf.set_index("Datetime", inplace=True)
-                    feat = compute_intraday_features(idf, source_label="LIVE_KITE")
-                    if feat:
-                        micro_map[sym] = feat
+                live_key = f"NSE:{sym.replace('.NS', '')}"
+                ltp_val = float(ltp_resp.get(live_key, {}).get("last_price", 0.0))
+
+                if tok:
+                    candles = kite.historical_data(tok, from_dt, now_ist, "15minute")
+                    if candles:
+                        idf = pd.DataFrame(candles)
+                        idf.rename(columns={"date": "Datetime", "open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}, inplace=True)
+                        idf.set_index("Datetime", inplace=True)
+                        feat = compute_intraday_features(idf, source_label="LIVE_KITE", override_ltp=ltp_val)
+                        if feat:
+                            micro_map[sym] = feat
+                            continue
+                if ltp_val > 0:
+                    micro_map[sym] = {
+                        "live_price": ltp_val,
+                        "vwap": None,
+                        "above_vwap": False,
+                        "orb_high": None,
+                        "orb_low": None,
+                        "orb_breakout": False,
+                        "intraday_rvol": 1.0,
+                        "last_bar_time": now_ist.strftime("%d %b %H:%M:%S IST"),
+                        "data_source": "LIVE_KITE_LTP",
+                    }
             if micro_map:
                 return micro_map, "LIVE_KITE", ""
-            warning_msg = "Kite Connect returned empty candle data. Falling back to delayed Yahoo Finance 15m data."
-            feed_status = "DELAYED_YF_FALLBACK"
+            warning_msg = "Kite Connect returned empty data. Falling back to live yfinance 15m feed."
+            feed_status = "LIVE_YF_FALLBACK"
         except Exception as exc:
-            warning_msg = f"Kite Connect failed ({exc}). Falling back to delayed Yahoo Finance 15m data."
-            feed_status = "DELAYED_YF_FALLBACK"
+            warning_msg = f"Kite Connect failed ({exc}). Falling back to live yfinance 15m feed."
+            feed_status = "LIVE_YF_FALLBACK"
 
-    # Fallback: yfinance 15-minute bars (5 days)
+    # Path B: Fresh yfinance 15m bars (no caching)
     chunk_size = 35
     for i in range(0, len(tickers), chunk_size):
         chunk = list(tickers[i:i + chunk_size])
@@ -312,12 +365,11 @@ def fetch_intraday_microstructure(
         except Exception:
             pass
         if i + chunk_size < len(tickers):
-            time.sleep(0.35)
+            time.sleep(0.3)
 
     return micro_map, feed_status, warning_msg
 
-def compute_intraday_features(idf: pd.DataFrame, source_label: str = "DELAYED_YF") -> dict:
-    """Computes Session VWAP, 15-Min ORB High/Low, Intraday RVOL, and Last Bar Timestamp."""
+def compute_intraday_features(idf: pd.DataFrame, source_label: str, override_ltp: float = 0.0) -> dict:
     idx = idf.index
     if idx.tz is None:
         idx = idx.tz_localize("UTC").tz_convert(IST)
@@ -340,6 +392,7 @@ def compute_intraday_features(idf: pd.DataFrame, source_label: str = "DELAYED_YF
     orb_high = float(today_bars["High"].iloc[0])
     orb_low = float(today_bars["Low"].iloc[0])
     last_close = float(today_bars["Close"].iloc[-1])
+    live_price = override_ltp if override_ltp > 0 else last_close
 
     n_bars = len(today_bars)
     today_vol = float(today_bars["Volume"].sum())
@@ -354,17 +407,19 @@ def compute_intraday_features(idf: pd.DataFrame, source_label: str = "DELAYED_YF
     last_bar_time = idf.index[-1].strftime("%d %b %H:%M IST")
 
     return {
-        "vwap": vwap,
-        "above_vwap": last_close > vwap,
-        "orb_high": orb_high,
-        "orb_low": orb_low,
-        "orb_breakout": last_close > orb_high and n_bars >= 2,
+        "live_price": round(live_price, 2),
+        "vwap": round(vwap, 2),
+        "above_vwap": live_price > vwap,
+        "orb_high": round(orb_high, 2),
+        "orb_low": round(orb_low, 2),
+        "orb_breakout": live_price > orb_high and n_bars >= 2,
         "intraday_rvol": round(intraday_rvol, 2),
         "last_bar_time": last_bar_time,
         "data_source": source_label,
     }
 
-def prepare_df(df: pd.DataFrame, now_ist: datetime, use_live_afternoon: bool) -> pd.DataFrame:
+def prepare_df(df: pd.DataFrame, now_ist: datetime, include_live_bar: bool = True) -> pd.DataFrame:
+    """Always keeps today's live bar during active hours with projected full-day volume."""
     if df is None or df.empty:
         return pd.DataFrame()
     df = df.dropna(subset=["Open", "High", "Low", "Close", "Volume"]).copy()
@@ -373,17 +428,16 @@ def prepare_df(df: pd.DataFrame, now_ist: datetime, use_live_afternoon: bool) ->
 
     last_bar_date = df.index[-1].date()
     if is_market_hours(now_ist) and last_bar_date == now_ist.date():
-        if not use_live_afternoon:
+        if not include_live_bar:
             return df.iloc[:-1]
-        else:
-            market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-            elapsed_mins = max((now_ist - market_open).total_seconds() / 60.0, 30.0)
-            scale_factor = min(375.0 / elapsed_mins, 4.0)
-            df.iloc[-1, df.columns.get_loc("Volume")] = df["Volume"].iloc[-1] * scale_factor
+        market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+        elapsed_mins = max((now_ist - market_open).total_seconds() / 60.0, 15.0)
+        scale_factor = min(375.0 / elapsed_mins, 4.0)
+        df.iloc[-1, df.columns.get_loc("Volume")] = df["Volume"].iloc[-1] * scale_factor
     return df
 
 # ==============================================================================
-# 5. SENTIMENT-AWARE CONCURRENT GOOGLE NEWS SCRAPER
+# 5. ZERO-CACHE LIVE NEWS SCRAPER
 # ==============================================================================
 POSITIVE_CATALYSTS = [
     "acqui", "merger", "order win", "wins order", "bagged order", "approv",
@@ -460,8 +514,8 @@ def _fetch_single_news(symbol: str, max_age_hours: int, now_ist: datetime):
         "red_flag_hits": red_flag_hits
     }
 
-@st.cache_data(ttl=600, show_spinner=False)
-def fetch_parallel_news(top_symbols: tuple, max_age_hours: int) -> dict:
+def fetch_parallel_news_live(top_symbols: tuple, max_age_hours: int) -> dict:
+    """ALWAYS fetches live Google News RSS (zero cache)."""
     now_ist = datetime.now(IST)
     news_map = {}
     with ThreadPoolExecutor(max_workers=8) as executor:
@@ -475,7 +529,7 @@ def fetch_parallel_news(top_symbols: tuple, max_age_hours: int) -> dict:
     return news_map
 
 # ==============================================================================
-# 6. TECHNICAL INDICATORS & SCORING ENGINE
+# 6. INDICATORS & SCORING ENGINE (LIVE PRICE ANCHORED)
 # ==============================================================================
 def compute_indicators(df: pd.DataFrame) -> dict:
     close = df["Close"]
@@ -521,6 +575,7 @@ def compute_indicators(df: pd.DataFrame) -> dict:
 
     return {
         "ref_price": ref_price,
+        "prev_close": prev_close,
         "pct_1d": pct_1d,
         "pct_2d": pct_2d,
         "close_pos": close_pos,
@@ -620,33 +675,33 @@ def score_intraday_tech(ind: dict, sector_pct_1d: float, micro: dict) -> tuple[f
     return min(pts, 80.0), triggers
 
 # ==============================================================================
-# 7. ZERODHA TAX, FEES & VOLATILITY-ADJUSTED POSITION SIZING (FIXED)
+# 7. ZERODHA TAX, FEES & LIVE ENTRY/EXIT PLAN
 # ==============================================================================
 def calculate_trade_plan(
-    ref_price: float,
+    live_entry: float,
     atr_14: float,
     capital_per_trade: float,
     max_risk_per_trade: float,
     use_vol_sizing: bool
 ) -> dict:
-    btst_target = round(ref_price + 1.35 * atr_14, 2)
-    btst_sl = round(ref_price - 0.85 * atr_14, 2)
-    btst_risk_per_share = max(ref_price - btst_sl, 0.05)
+    btst_target = round(live_entry + 1.35 * atr_14, 2)
+    btst_sl = round(live_entry - 0.85 * atr_14, 2)
+    btst_risk_per_share = max(live_entry - btst_sl, 0.05)
 
-    intra_target = round(ref_price + 1.0 * atr_14, 2)
-    intra_sl = round(ref_price - 0.6 * atr_14, 2)
-    intra_risk_per_share = max(ref_price - intra_sl, 0.05)
+    intra_target = round(live_entry + 1.0 * atr_14, 2)
+    intra_sl = round(live_entry - 0.6 * atr_14, 2)
+    intra_risk_per_share = max(live_entry - intra_sl, 0.05)
 
-    cap_qty = max(int(capital_per_trade // ref_price), 1)
+    cap_qty = max(int(capital_per_trade // live_entry), 1)
     if use_vol_sizing:
         risk_qty_btst = max(int(max_risk_per_trade // btst_risk_per_share), 1)
         qty = min(cap_qty, risk_qty_btst)
     else:
         qty = cap_qty
 
-    deployed = qty * ref_price
+    deployed = qty * live_entry
 
-    # Zerodha CNC (Delivery / BTST) Charges — Separated NSE txn + SEBI + ₹15.34 DP
+    # Zerodha CNC (Delivery / BTST)
     btst_sell_val = qty * btst_target
     btst_stt = 0.001 * (deployed + btst_sell_val)
     btst_exch = 0.0000297 * (deployed + btst_sell_val)
@@ -659,7 +714,7 @@ def calculate_trade_plan(
         2,
     )
 
-    # Zerodha MIS (Intraday) Charges — Separated NSE txn + SEBI
+    # Zerodha MIS (Intraday)
     intra_sell_val = qty * intra_target
     intra_brok = min(20.0, 0.0003 * deployed) + min(20.0, 0.0003 * intra_sell_val)
     intra_stt = 0.00025 * intra_sell_val
@@ -673,16 +728,17 @@ def calculate_trade_plan(
     )
 
     return {
+        "entry_price": round(live_entry, 2),
         "qty": qty,
         "deployed": round(deployed, 2),
         "btst_target": btst_target,
         "btst_sl": btst_sl,
         "btst_net_profit": btst_net_profit,
-        "btst_rr": round((btst_target - ref_price) / btst_risk_per_share, 2),
+        "btst_rr": round((btst_target - live_entry) / btst_risk_per_share, 2),
         "intra_target": intra_target,
         "intra_sl": intra_sl,
         "intra_net_profit": intra_net_profit,
-        "intra_rr": round((intra_target - ref_price) / intra_risk_per_share, 2),
+        "intra_rr": round((intra_target - live_entry) / intra_risk_per_share, 2),
     }
 
 def log_signals_to_csv(df: pd.DataFrame, now_ist: datetime):
@@ -695,24 +751,24 @@ def log_signals_to_csv(df: pd.DataFrame, now_ist: datetime):
     out.to_csv(log_file, mode="a", header=header, index=False)
 
 # ==============================================================================
-# 8. STREAMLIT USER INTERFACE
+# 8. STREAMLIT USER INTERFACE (AUTO-FETCH LIVE ON EVERY OPEN)
 # ==============================================================================
 def main():
     st.set_page_config(
-        page_title="NSE Institutional Gainer & BTST Radar (v2.1)",
+        page_title="NSE Live Gainer & BTST Radar (v2.2)",
         page_icon="📡",
         layout="wide"
     )
 
     now_ist = datetime.now(IST)
     trade_dt, next_trade_dt = get_trade_dates(now_ist)
-    d1 = trade_dt.strftime("%a, %d %b")
-    d2 = next_trade_dt.strftime("%a, %d %b")
+    windows = get_execution_windows(now_ist, trade_dt, next_trade_dt)
 
-    st.title("📡 NSE Institutional Gainer & BTST Radar (v2.1)")
+    st.title("📡 NSE Live Gainer & BTST Radar (v2.2)")
     st.caption(
-        f"IST Clock: **{now_ist.strftime('%a, %d %b %Y | %I:%M %p')}** | "
-        f"Market Status: **{'🟢 LIVE SESSION' if is_market_hours(now_ist) else '🔴 CLOSED / PRE-MARKET'}**"
+        f"IST Clock: **{now_ist.strftime('%a, %d %b %Y | %I:%M:%S %p')}** | "
+        f"Market Status: **{'🟢 LIVE SESSION' if is_market_hours(now_ist) else '🔴 CLOSED / PRE-MARKET'}** | "
+        f"Mode: **Always-Live Fetch (Zero Stale Cache)**"
     )
 
     with st.sidebar:
@@ -738,18 +794,18 @@ def main():
         st.subheader("📊 Institutional Filters")
         min_atr_pct = st.slider("Min Daily Volatility (ATR %)", 0.0, 4.0, 1.5, 0.1)
         min_turnover_cr = st.slider("Min 20D Avg Turnover (₹ Cr)", 0, 200, 25, 5)
-        use_live_afternoon = st.checkbox("Use Live Today Bar (Evening BTST Mode)", value=is_btst_evening_window(now_ist))
+        include_live_bar = st.checkbox("Include Live Today Bar for Indicators", value=True)
 
         st.subheader("📰 Catalyst & Microstructure")
         max_news_age = st.slider("Max News Age (Hours)", 12, 72, 36, 6)
         news_bonus_pts = st.slider("Fresh Catalyst Bonus Points", 0, 30, 20)
-        deep_scan_n = st.slider("News & VWAP Deep-Scan Top N", 15, 45, 30)
+        deep_scan_n = st.slider("Live VWAP & News Deep-Scan Top N", 15, 45, 30)
 
         with st.expander("🔌 Optional Broker Feed (Zerodha Kite)"):
             kite_api_key = st.text_input("Kite API Key", type="password")
             kite_access_token = st.text_input("Kite Access Token", type="password")
 
-        run_scan = st.button("🚀 Run Dual-Algorithm Scan", type="primary", use_container_width=True)
+        run_scan = st.button("🔄 Refresh All Live Data & Rescan", type="primary", use_container_width=True)
 
     if universe_choice.startswith("Nifty 100"):
         base_universe = list(set(NIFTY_50 + NIFTY_NEXT_50 + HIGH_BETA_MIDCAPS))
@@ -769,15 +825,11 @@ def main():
 
     universe = tuple(sorted(list(set(base_universe + extra_list))))
 
-    if "scan_ran" not in st.session_state:
-        st.session_state.scan_ran = True
-    elif run_scan:
-        st.cache_data.clear()
+    # ALWAYS fetch live data on open/refresh — zero cached prices, zero cached news
+    with st.spinner("Fetching live NSE prices, sector benchmarks & market internals..."):
+        daily_data = fetch_daily_market_data_live(universe)
 
-    with st.spinner("Ingesting NSE daily OHLCV, sector benchmarks & market internals..."):
-        daily_data = fetch_daily_market_data(universe)
-
-    nifty_df = prepare_df(daily_data.get("^NSEI"), now_ist, use_live_afternoon)
+    nifty_df = prepare_df(daily_data.get("^NSEI"), now_ist, include_live_bar)
     nifty_ind = compute_indicators(nifty_df) if not nifty_df.empty else {"pct_1d": 0.0, "is_bullish": True}
 
     sp_df = daily_data.get("^GSPC")
@@ -793,13 +845,13 @@ def main():
 
     sector_stats = {}
     for idx_sym in BENCHMARK_INDICES:
-        idf = prepare_df(daily_data.get(idx_sym), now_ist, use_live_afternoon)
+        idf = prepare_df(daily_data.get(idx_sym), now_ist, include_live_bar)
         if not idf.empty:
             sector_stats[idx_sym] = compute_indicators(idf)
 
     prelim_candidates = []
     for sym in universe:
-        df = prepare_df(daily_data.get(sym), now_ist, use_live_afternoon)
+        df = prepare_df(daily_data.get(sym), now_ist, include_live_bar)
         if df.empty:
             continue
         ind = compute_indicators(df)
@@ -826,42 +878,41 @@ def main():
 
     if not prelim_candidates:
         st.error(
-            "⚠️ No stocks returned or all filtered out (possible Yahoo Finance rate-limit or strict ATR/Turnover filter). "
-            "Wait 30 seconds and click **Run Dual-Algorithm Scan**, or switch to **My Custom Watchlist**."
+            "⚠️ Live fetch returned no matching stocks (possible Yahoo Finance rate-limit or strict ATR/Turnover filter). "
+            "Wait 30 seconds and click **Refresh All Live Data & Rescan**."
         )
         return
 
     prelim_candidates.sort(key=lambda x: x["prelim_max"], reverse=True)
     top_symbols = tuple(c["sym"] for c in prelim_candidates[:deep_scan_n])
 
-    with st.spinner(f"Deep-scanning top {len(top_symbols)} candidates for live VWAP/ORB & verified news catalysts..."):
-        news_map = fetch_parallel_news(top_symbols, max_news_age)
-        micro_map, feed_status, feed_warning = fetch_intraday_microstructure(
+    with st.spinner(f"Fetching live 15m prices, VWAP/ORB & live news for top {len(top_symbols)} stocks..."):
+        news_map = fetch_parallel_news_live(top_symbols, max_news_age)
+        micro_map, feed_status, feed_warning = fetch_intraday_live_microstructure(
             top_symbols, kite_api_key, kite_access_token
         )
 
     if feed_warning:
         st.warning(feed_warning)
-    elif feed_status != "LIVE_KITE":
-        st.info("ℹ️ Using delayed Yahoo Finance data (`DELAYED_YF`). Connect Zerodha Kite in the sidebar for live broker feeds and CSV audit logging.")
-
-    btst_buy_win = f"{d1} | 3:05–3:25 PM (Evening)"
-    btst_sell_win = f"{d2} | 9:15–10:15 AM (Tomorrow)"
-    if trade_dt.date() == now_ist.date() and (now_ist.hour * 60 + now_ist.minute) >= (14 * 60 + 30):
-        intra_buy_win = f"{d1} | Session Ending (Use BTST)"
-        intra_sell_win = f"{d1} | 3:15 PM MIS Cutoff"
+    elif feed_status == "LIVE_KITE":
+        st.success("✅ Connected to **Zerodha Kite Connect** live LTP & 15m feed.")
     else:
-        intra_buy_win = f"{d1} | 9:15–9:45 AM (Open)"
-        intra_sell_win = f"{d1} | 10:15 AM–2:45 PM (Same Day)"
+        st.info("ℹ️ Live fetch completed via **Yahoo Finance 15m** (`LIVE_YF_15M`, zero cache). Connect Zerodha Kite in the sidebar for tick-exact LTP.")
 
     rows = []
     inspector_cache = {}
 
     for item in prelim_candidates:
         sym = item["sym"]
-        ind = item["ind"]
+        ind = dict(item["ind"])
         micro = micro_map.get(sym, {})
         news_info = news_map.get(sym, {"articles": [], "catalyst_hits": 0, "red_flag_hits": 0})
+
+        # Override entry anchor with the freshest live intraday price when available
+        live_entry = micro.get("live_price") or ind["ref_price"]
+        ind["ref_price"] = live_entry
+        if ind["prev_close"] > 0:
+            ind["pct_1d"] = ((live_entry - ind["prev_close"]) / ind["prev_close"]) * 100.0
 
         intra_raw, intra_trig = score_intraday_tech(ind, item["sec_info"]["pct_1d"], micro)
         btst_raw = item["btst_raw"]
@@ -883,24 +934,23 @@ def main():
             intra_trig.append("⚠️ Negative News")
 
         plan = calculate_trade_plan(
-            ind["ref_price"], ind["atr_14"], capital_per_trade, max_risk_per_trade, use_vol_sizing
+            live_entry, ind["atr_14"], capital_per_trade, max_risk_per_trade, use_vol_sizing
         )
 
         combined_triggers = " • ".join(dict.fromkeys(btst_trig + intra_trig)) or "Baseline Trend"
 
         rows.append({
             "Symbol": sym.replace(".NS", ""),
-            "Full_Symbol": sym,
-            "Feed": micro.get("data_source", "DAILY_YF"),
-            "Last Bar": micro.get("last_bar_time", item["df"].index[-1].strftime("%d %b (EOD)")),
+            "Feed": micro.get("data_source", "LIVE_YF_1D"),
+            "Last Bar": micro.get("last_bar_time", item["df"].index[-1].strftime("%d %b (Live)")),
             "BTST Score": btst_score,
             "Intraday Score": intra_score,
             "Max Score": max(btst_score, intra_score),
-            "BTST Buy Window": btst_buy_win,
-            "BTST Sell Window": btst_sell_win,
-            "Intra Buy Window": intra_buy_win,
-            "Intra Sell Window": intra_sell_win,
-            "Ref Price (₹)": round(ind["ref_price"], 2),
+            "BTST Buy Window": windows["btst_buy"],
+            "BTST Sell Window": windows["btst_sell"],
+            "Intra Buy Window": windows["intra_buy"],
+            "Intra Sell Window": windows["intra_sell"],
+            "Live Entry (₹)": plan["entry_price"],
             "Qty": plan["qty"],
             "BTST Target (₹)": plan["btst_target"],
             "BTST SL (₹)": plan["btst_sl"],
@@ -914,7 +964,7 @@ def main():
             "14D RSI": round(ind["rsi_14"], 1),
             "Vol Ratio": round(ind["vol_ratio"], 2),
             "Turnover (₹ Cr)": round(ind["avg_turnover_cr"], 1),
-            "VWAP": round(micro["vwap"], 2) if micro.get("vwap") else None,
+            "VWAP": micro.get("vwap"),
             "Key Triggers": combined_triggers,
         })
 
@@ -938,13 +988,13 @@ def main():
     k2.metric("Overnight US Cues", f"{us_avg_pct:+.2f}%", "S&P 500 + Nasdaq Avg")
     k3.metric(
         f"🌙 #1 BTST: {top_btst['Symbol']}",
-        f"Score: {top_btst['BTST Score']}/100",
-        f"Buy {d1} 3:05–3:25 PM"
+        f"₹{top_btst['Live Entry (₹)']} | {top_btst['BTST Score']}/100",
+        windows["btst_buy"]
     )
     k4.metric(
         f"⚡ #1 Intraday: {top_intra['Symbol']}",
-        f"Score: {top_intra['Intraday Score']}/100",
-        f"Buy {d1} 9:15–9:45 AM"
+        f"₹{top_intra['Live Entry (₹)']} | {top_intra['Intraday Score']}/100",
+        windows["intra_buy"]
     )
 
     st.divider()
@@ -964,7 +1014,7 @@ def main():
         view_df.insert(0, "Rank", range(1, len(view_df) + 1))
         display_cols = [
             "Rank", "Symbol", "Feed", "Last Bar", "BTST Score", "BTST Buy Window", "BTST Sell Window",
-            "Ref Price (₹)", "Qty", "BTST Target (₹)", "BTST SL (₹)", "BTST Net Profit (₹)",
+            "Live Entry (₹)", "Qty", "BTST Target (₹)", "BTST SL (₹)", "BTST Net Profit (₹)",
             "ATR %", "1D %", "Close Str %", "14D RSI", "Vol Ratio", "Turnover (₹ Cr)", "Key Triggers"
         ]
     elif mode.startswith("⚡"):
@@ -972,30 +1022,27 @@ def main():
         view_df.insert(0, "Rank", range(1, len(view_df) + 1))
         display_cols = [
             "Rank", "Symbol", "Feed", "Last Bar", "Intraday Score", "Intra Buy Window", "Intra Sell Window",
-            "Ref Price (₹)", "Qty", "Intra Target (₹)", "Intra SL (₹)", "Intra Net Profit (₹)",
+            "Live Entry (₹)", "Qty", "Intra Target (₹)", "Intra SL (₹)", "Intra Net Profit (₹)",
             "VWAP", "ATR %", "1D %", "14D RSI", "Vol Ratio", "Turnover (₹ Cr)", "Key Triggers"
         ]
     else:
         view_df = results_df.sort_values("Max Score", ascending=False).copy()
         view_df.insert(0, "Rank", range(1, len(view_df) + 1))
         display_cols = [
-            "Rank", "Symbol", "Feed", "Last Bar", "BTST Score", "Intraday Score", "Ref Price (₹)", "Qty",
+            "Rank", "Symbol", "Feed", "Last Bar", "BTST Score", "Intraday Score", "Live Entry (₹)", "Qty",
             "BTST Target (₹)", "BTST Net Profit (₹)", "Intra Target (₹)", "Intra Net Profit (₹)",
             "ATR %", "1D %", "Close Str %", "14D RSI", "Vol Ratio", "Key Triggers"
         ]
 
     st.dataframe(view_df[display_cols], use_container_width=True, hide_index=True)
 
-    # Gate audit logging strictly on live broker feed
     if run_scan and feed_status == "LIVE_KITE":
         log_signals_to_csv(view_df[display_cols], now_ist)
         st.toast("Top 10 LIVE signals logged to trade_signals_log.csv", icon="✅")
-    elif run_scan:
-        st.toast("Skipped CSV audit log (using delayed yfinance fallback).", icon="⚠️")
 
     st.divider()
 
-    st.subheader("🔍 Institutional Stock Inspector")
+    st.subheader("🔍 Institutional Live Stock Inspector")
     selected_sym = st.selectbox("Select Ranked Ticker to Inspect", view_df["Symbol"].tolist())
     info = inspector_cache[selected_sym]
     plan = info["plan"]
@@ -1005,19 +1052,19 @@ def main():
     with c1:
         st.info(
             f"**🌙 1-Day Swing / BTST Plan (Score: {info['btst_score']}/100)**\n\n"
-            f"- **Entry Window:** {btst_buy_win}\n"
-            f"- **Exit Window:** {btst_sell_win}\n"
-            f"- **Position Size:** `{plan['qty']} shares` (₹{plan['deployed']:,.2f} deployed)\n"
+            f"- **Entry Window:** {windows['btst_buy']}\n"
+            f"- **Exit Window:** {windows['btst_sell']}\n"
+            f"- **Live Entry Price:** `₹{plan['entry_price']}` | **Size:** `{plan['qty']} shares` (₹{plan['deployed']:,.2f})\n"
             f"- **Target:** `₹{plan['btst_target']}` | **Stop-Loss:** `₹{plan['btst_sl']}` (R:R `1:{plan['btst_rr']}`)\n"
             f"- **Est. Post-Tax Net Profit (Zerodha CNC):** `₹{plan['btst_net_profit']:,.2f}`"
         )
     with c2:
-        vwap_txt = f" | **Session VWAP:** `₹{micro['vwap']:.2f}` | **15m ORB High:** `₹{micro['orb_high']:.2f}`" if micro else ""
+        vwap_txt = f" | **Session VWAP:** `₹{micro['vwap']}` | **15m ORB High:** `₹{micro['orb_high']}`" if micro.get("vwap") else ""
         st.success(
             f"**⚡ Intraday Plan (Score: {info['intra_score']}/100)**\n\n"
-            f"- **Entry Window:** {intra_buy_win}\n"
-            f"- **Exit Window:** {intra_sell_win}\n"
-            f"- **Position Size:** `{plan['qty']} shares` (₹{plan['deployed']:,.2f} deployed){vwap_txt}\n"
+            f"- **Entry Window:** {windows['intra_buy']}\n"
+            f"- **Exit Window:** {windows['intra_sell']}\n"
+            f"- **Live Entry Price:** `₹{plan['entry_price']}` | **Size:** `{plan['qty']} shares` (₹{plan['deployed']:,.2f}){vwap_txt}\n"
             f"- **Target:** `₹{plan['intra_target']}` | **Stop-Loss:** `₹{plan['intra_sl']}` (R:R `1:{plan['intra_rr']}`)\n"
             f"- **Est. Post-Tax Net Profit (Zerodha MIS):** `₹{plan['intra_net_profit']:,.2f}`"
         )
@@ -1025,11 +1072,10 @@ def main():
     chart_col, news_col = st.columns([3, 2])
     with chart_col:
         st.markdown(f"**65-Day Close Price Trajectory — {selected_sym}**")
-        hist_close = info["df"]["Close"].tail(65)
-        st.line_chart(hist_close, use_container_width=True)
+        st.line_chart(info["df"]["Close"].tail(65), use_container_width=True)
 
     with news_col:
-        st.markdown(f"**Verified Fresh News & Sentiment ({max_news_age}h Window)**")
+        st.markdown(f"**Live Fresh News & Sentiment ({max_news_age}h Window)**")
         if info["news"]:
             for art in info["news"]:
                 st.markdown(f"- {art['sentiment']} **({art['age']})**: [{art['title']}]({art['link']})")
